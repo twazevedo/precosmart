@@ -11,13 +11,37 @@ const path = require('path');
 const zlib = require('zlib');
 const { shortenUrl } = require('./linkShortener');
 const { cleanText } = require('./textSanitizer');
+const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 
 const SHOPEE_AFFILIATE_ID = process.env.AFFILIATE_SHOPEE || '18361251220';
 const GZ_PATH = path.join(__dirname, 'shopeeFeedsData.tsv.gz');
+const ROTATION_STATE_PATH = path.join(__dirname, 'shopeeRotationState.json');
 
 let rawBuffer = null;
 let lineOffsets = null; // Uint32Array com inicio de cada linha + sentinela final
 let rotationCursor = -1;
+let holidayGiftCursor = -1;
+let cursorLoaded = false;
+
+function loadShopeeCursors() {
+  if (cursorLoaded) return;
+  cursorLoaded = true;
+  const st = readJsonSafeSync(ROTATION_STATE_PATH, null);
+  if (st && typeof st === 'object') {
+    if (Number.isInteger(st.rotationCursor) && st.rotationCursor >= 0) rotationCursor = st.rotationCursor;
+    if (Number.isInteger(st.holidayGiftCursor) && st.holidayGiftCursor >= 0) holidayGiftCursor = st.holidayGiftCursor;
+  }
+}
+
+function saveShopeeCursors() {
+  try {
+    writeJsonAtomicSync(ROTATION_STATE_PATH, {
+      rotationCursor,
+      holidayGiftCursor,
+      updatedAt: new Date().toISOString()
+    }, 0);
+  } catch (_) {}
+}
 
 // Categorias de alta conversao no WhatsApp (Produtos de Desejo B2C)
 const DESIRE_CATEGORIES = new Set([
@@ -162,6 +186,7 @@ function getShopeeProductByIndex(index) {
 function getNextShopeeProduct() {
   const total = getShopeeCatalogCount();
   if (total === 0) return null;
+  loadShopeeCursors();
   if (rotationCursor < 0) {
     rotationCursor = Math.floor(Math.random() * total);
   }
@@ -169,14 +194,21 @@ function getNextShopeeProduct() {
   for (let tries = 0; tries < 120; tries++) {
     rotationCursor = (rotationCursor + 7919) % total;
     const p = getShopeeProductByIndex(rotationCursor);
-    if (isCuratedDesireProduct(p)) return p;
+    if (isCuratedDesireProduct(p)) {
+      saveShopeeCursors();
+      return p;
+    }
   }
   // Fallback seguro caso necessario
   for (let tries = 0; tries < 25; tries++) {
     rotationCursor = (rotationCursor + 7919) % total;
     const p = getShopeeProductByIndex(rotationCursor);
-    if (p && p.imageUrl && p.salePrice > 0) return p;
+    if (p && p.imageUrl && p.salePrice > 0) {
+      saveShopeeCursors();
+      return p;
+    }
   }
+  saveShopeeCursors();
   return getShopeeProductByIndex(rotationCursor);
 }
 
@@ -310,12 +342,12 @@ function isHolidayGiftProduct(p) {
   return true;
 }
 
-let holidayGiftCursor = -1;
 const recentHolidayGiftIds = new Set();
 
 function getNextHolidayGiftProduct() {
   const total = getShopeeCatalogCount();
   if (total === 0) return null;
+  loadShopeeCursors();
   if (holidayGiftCursor < 0) {
     holidayGiftCursor = Math.floor(Math.random() * total);
   }
@@ -328,9 +360,11 @@ function getNextHolidayGiftProduct() {
         const first = recentHolidayGiftIds.values().next().value;
         recentHolidayGiftIds.delete(first);
       }
+      saveShopeeCursors();
       return p;
     }
   }
+  saveShopeeCursors();
   return null;
 }
 

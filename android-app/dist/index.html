@@ -189,7 +189,9 @@
       localStorage.setItem('ps_api_url', DEFAULT_URL);
     }
     let apiUrl = storedUrl;
-    let apiKey = localStorage.getItem('ps_api_key') || '';
+    // Remove chave legada de localStorage e mantém apenas em sessionStorage (mais seguro contra vazamento persistente)
+    try { localStorage.removeItem('ps_api_key'); } catch (_) {}
+    let apiKey = sessionStorage.getItem('ps_api_key') || '';
 
     document.getElementById('serverUrl').value = apiUrl;
     document.getElementById('serverKey').value = apiKey;
@@ -211,7 +213,7 @@
       apiUrl = document.getElementById('serverUrl').value.trim() || DEFAULT_URL;
       apiKey = document.getElementById('serverKey').value.trim() || '';
       localStorage.setItem('ps_api_url', apiUrl);
-      localStorage.setItem('ps_api_key', apiKey);
+      sessionStorage.setItem('ps_api_key', apiKey);
       toggleConfigModal();
       showToast('Configurações salvas!');
       checkStatus();

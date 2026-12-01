@@ -14,6 +14,7 @@ services:
     rootDir: whatsapp-bot
     buildCommand: npm install
     startCommand: node bot.js
+    healthCheckPath: /api/health
     plan: free
     envVars:
       - key: PORT
@@ -40,12 +41,26 @@ services:
         value: production
       - key: AWIN_API_TOKEN
         sync: false
+      - key: AWIN_FEED_API_KEY
+        sync: false
+      - key: ADMIN_ALERT_WEBHOOK_URL
+        sync: false
       - key: ENCRYPTION_KEY
         sync: false
       - key: MONGO_URI
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: ENABLE_AUTO_GIT_SYNC
+        value: "false"
+      - key: ANTI_FLOOD_MIN_SECONDS
+        value: "75"
+      - key: ANTI_FLOOD_MAX_SECONDS
+        value: "145"
+      - key: MAX_MESSAGES_PER_HOUR
+        value: "24"
+      - key: DEDUP_TTL_HOURS
+        value: "24"
       - key: BACKEND_API_URL
         value: "https://precosmart-backend.onrender.com/api"
       - key: API_SECRET_KEY

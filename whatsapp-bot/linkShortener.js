@@ -1,30 +1,42 @@
 /**
- * @file linkShortener.js — Encurtador Limpo & Seguro PreçoSmart (AWIN tidd.ly + is.gd 301 Direto)
- * @description Conecta diretamente à Link Builder API oficial da AWIN (https://tidd.ly/XXXXXX)
- * e utiliza is.gd (redirecionamento 301 puro, sem anúncios) para encurtar automaticamente
- * links longos da Shopee (an_redir), AWIN, Boticário e Magalu no momento do disparo.
+ * @file linkShortener.js — Encurtador Limpo, Resiliente e Anti-Memory-Leak PreçoSmart
+ * @description Conecta à Link Builder API oficial da AWIN (tidd.ly) com proteção contra
+ * HTTP 429 (Retry-After) e circuit-breaker em token inválido (401/403), usando is.gd (301)
+ * como fallback e LRUCache com limite de memória e TTL.
  */
 'use strict';
 
 const https = require('https');
+const LRUCache = require('./lruCache');
 
-const shortLinkCache = new Map();
+const shortLinkCache = new LRUCache({ maxSize: 2500, ttlMs: 24 * 60 * 60 * 1000 });
+
+// Circuit-breakers para evitar rajadas em rate-limit (429) ou token inválido (401/403)
+let awinCooldownUntil = 0;
+let awinAuthBlockedUntil = 0;
+let isgdCooldownUntil = 0;
+
+function sanitizeClickRef(ref) {
+  const clean = String(ref || 'PILOTO_AUTO').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  return clean || 'PILOTO_AUTO';
+}
+
+function stripTrailingPunctuation(url) {
+  return String(url || '').replace(/[.,;:!?*_~)\]}>]+$/, '');
+}
 
 /**
- * Encurta via is.gd (301 Moved Permanently direto, sem página intermediária e sem chave de API).
- * @param {string} targetUrl
- * @returns {Promise<string|null>}
+ * Encurta via is.gd (301 Moved Permanently direto, sem anúncios).
  */
 function shortenWithIsGd(targetUrl) {
+  if (Date.now() < isgdCooldownUntil) return Promise.resolve(null);
   return new Promise((resolve) => {
     const encoded = encodeURIComponent(targetUrl);
     const options = {
       hostname: 'is.gd',
       path: `/create.php?format=simple&url=${encoded}`,
       method: 'GET',
-      headers: {
-        'User-Agent': 'PrecoSmart-Bot/2.2'
-      },
+      headers: { 'User-Agent': 'PrecoSmart-Bot/3.0' },
       timeout: 4500
     };
 
@@ -33,6 +45,12 @@ function shortenWithIsGd(targetUrl) {
       res.on('data', (chunk) => (data += chunk));
       res.on('end', () => {
         const trimmed = (data || '').trim();
+        if (res.statusCode === 429 || /rate limit/i.test(trimmed)) {
+          const retrySec = parseInt(res.headers['retry-after'] || '120', 10) || 120;
+          isgdCooldownUntil = Date.now() + Math.min(retrySec, 600) * 1000;
+          console.warn(`[SHORTENER] is.gd em rate-limit; pausando is.gd por ${retrySec}s.`);
+          return resolve(null);
+        }
         if (res.statusCode >= 200 && res.statusCode < 300 && /^https:\/\/is\.gd\/[A-Za-z0-9_]+$/.test(trimmed)) {
           return resolve(trimmed);
         }
@@ -49,16 +67,64 @@ function shortenWithIsGd(targetUrl) {
   });
 }
 
+function callAwinLinkBuilderOnce(publisherId, token, payload) {
+  return new Promise((resolve) => {
+    const postData = JSON.stringify(payload);
+    const options = {
+      hostname: 'api.awin.com',
+      path: `/publishers/${publisherId}/linkbuilder/generate`,
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token.trim()}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData),
+        'User-Agent': 'PrecoSmart-Bot/3.0'
+      },
+      timeout: 5500
+    };
+
+    const req = https.request(options, (res) => {
+      let data = '';
+      res.on('data', (chunk) => (data += chunk));
+      res.on('end', () => {
+        if (res.statusCode === 429) {
+          const retrySec = parseInt(res.headers['retry-after'] || '60', 10) || 60;
+          return resolve({ ok: false, status: 429, retryAfterMs: Math.min(retrySec, 300) * 1000 });
+        }
+        if (res.statusCode === 401 || res.statusCode === 403) {
+          return resolve({ ok: false, status: res.statusCode, authError: true });
+        }
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            const json = JSON.parse(data);
+            if (json.shortUrl && typeof json.shortUrl === 'string') {
+              return resolve({ ok: true, shortUrl: json.shortUrl });
+            }
+          } catch (_) {}
+        }
+        resolve({ ok: false, status: res.statusCode });
+      });
+    });
+
+    req.on('error', () => resolve({ ok: false, networkError: true }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ ok: false, timeout: true });
+    });
+
+    req.write(postData);
+    req.end();
+  });
+}
+
 /**
  * Encurta uma URL de afiliado usando AWIN Link Builder (tidd.ly) ou is.gd (301 limpo).
- * @param {string} longUrl - URL de afiliado completa
- * @returns {Promise<string>} URL encurtada ou URL original em caso de fallback
  */
 async function shortenUrl(longUrl) {
   if (!longUrl || typeof longUrl !== 'string') return longUrl;
-  const cleanUrl = longUrl.trim();
+  const cleanUrl = stripTrailingPunctuation(longUrl.trim());
+  if (!cleanUrl) return longUrl;
 
-  // Se já for link curto confiável, retorna direto
   if (
     cleanUrl.includes('tidd.ly') ||
     cleanUrl.includes('is.gd/') ||
@@ -69,15 +135,15 @@ async function shortenUrl(longUrl) {
     return cleanUrl;
   }
 
-  if (shortLinkCache.has(cleanUrl)) {
-    return shortLinkCache.get(cleanUrl);
-  }
+  const cached = shortLinkCache.get(cleanUrl);
+  if (cached) return cached;
 
-  // 1. Tentativa Oficial AWIN (tidd.ly) via Link Builder API quando token estiver configurado
+  // 1. Tentativa Oficial AWIN (tidd.ly) com circuit-breaker
   const token = process.env.AWIN_API_TOKEN || '';
   const publisherId = process.env.AFFILIATE_AWIN || process.env.AWIN_PUBLISHER_ID || '3077915';
+  const now = Date.now();
 
-  if (token && token.trim() && cleanUrl.includes('awin1.com')) {
+  if (token && token.trim() && cleanUrl.includes('awin1.com') && now >= awinCooldownUntil && now >= awinAuthBlockedUntil) {
     const midMatch = cleanUrl.match(/[?&]awinmid=(\d+)/);
     const uedMatch = cleanUrl.match(/[?&]ued=([^&]+)/);
 
@@ -91,65 +157,34 @@ async function shortenUrl(longUrl) {
       }
 
       const clickMatch = cleanUrl.match(/[?&]clickref=([^&]+)/);
-      const clickRef = clickMatch ? decodeURIComponent(clickMatch[1]) : 'PILOTO_AUTO';
+      let rawClickRef = 'PILOTO_AUTO';
+      if (clickMatch) {
+        try { rawClickRef = decodeURIComponent(clickMatch[1]); } catch (_) { rawClickRef = clickMatch[1]; }
+      }
+      const clickRef = sanitizeClickRef(rawClickRef);
 
-      try {
-        const awinShort = await new Promise((resolve) => {
-          const postData = JSON.stringify({
-            advertiserId,
-            destinationUrl,
-            shorten: true,
-            clickRef
-          });
+      const res = await callAwinLinkBuilderOnce(publisherId, token, {
+        advertiserId,
+        destinationUrl,
+        shorten: true,
+        clickRef
+      });
 
-          const options = {
-            hostname: 'api.awin.com',
-            path: `/publishers/${publisherId}/linkbuilder/generate`,
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${token.trim()}`,
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(postData),
-              'User-Agent': 'PrecoSmart-Bot/2.2'
-            },
-            timeout: 5000
-          };
-
-          const req = https.request(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => (data += chunk));
-            res.on('end', () => {
-              if (res.statusCode >= 200 && res.statusCode < 300) {
-                try {
-                  const json = JSON.parse(data);
-                  if (json.shortUrl && typeof json.shortUrl === 'string') {
-                    return resolve(json.shortUrl);
-                  }
-                } catch (err) {}
-              }
-              resolve(null);
-            });
-          });
-
-          req.on('error', () => resolve(null));
-          req.on('timeout', () => {
-            req.destroy();
-            resolve(null);
-          });
-
-          req.write(postData);
-          req.end();
-        });
-
-        if (awinShort && awinShort !== cleanUrl) {
-          shortLinkCache.set(cleanUrl, awinShort);
-          return awinShort;
-        }
-      } catch (err) {}
+      if (res.ok && res.shortUrl && res.shortUrl !== cleanUrl) {
+        shortLinkCache.set(cleanUrl, res.shortUrl);
+        return res.shortUrl;
+      }
+      if (res.status === 429) {
+        awinCooldownUntil = Date.now() + (res.retryAfterMs || 60000);
+        console.warn(`[SHORTENER] AWIN LinkBuilder HTTP 429; pausando por ${Math.round((res.retryAfterMs || 60000) / 1000)}s.`);
+      } else if (res.authError) {
+        awinAuthBlockedUntil = Date.now() + 30 * 60 * 1000;
+        console.error(`[SHORTENER] AWIN LinkBuilder retornou HTTP ${res.status} (token inválido/expirado). Circuit-breaker ativo por 30 min.`);
+      }
     }
   }
 
-  // 2. Encurtamento automático 301 limpo via is.gd para links longos (> 48 chars)
+  // 2. Fallback: is.gd 301 limpo para links longos (> 48 chars)
   if (cleanUrl.length > 48) {
     try {
       const isgdShort = await shortenWithIsGd(cleanUrl);
@@ -157,7 +192,7 @@ async function shortenUrl(longUrl) {
         shortLinkCache.set(cleanUrl, isgdShort);
         return isgdShort;
       }
-    } catch (err) {}
+    } catch (_) {}
   }
 
   return cleanUrl;
@@ -165,16 +200,14 @@ async function shortenUrl(longUrl) {
 
 /**
  * Localiza todas as URLs longas em um texto de oferta e substitui pelas versões encurtadas.
- * @param {string} text
- * @returns {Promise<string>}
  */
 async function shortenLinksInText(text) {
   if (!text || typeof text !== 'string') return text;
-  const urls = text.match(/https?:\/\/[^\s)]+/g);
-  if (!urls || urls.length === 0) return text;
+  const rawUrls = text.match(/https?:\/\/[^\s)]+/g);
+  if (!rawUrls || rawUrls.length === 0) return text;
 
   let updated = text;
-  const uniqueUrls = [...new Set(urls)];
+  const uniqueUrls = [...new Set(rawUrls.map(stripTrailingPunctuation).filter(Boolean))];
   for (const u of uniqueUrls) {
     if (u.length <= 48) continue;
     const shortU = await shortenUrl(u);
@@ -188,5 +221,6 @@ async function shortenLinksInText(text) {
 module.exports = {
   shortenUrl,
   shortenLinksInText,
-  shortLinkCache
+  shortLinkCache,
+  sanitizeClickRef
 };

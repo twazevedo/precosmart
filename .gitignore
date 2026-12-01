@@ -17,10 +17,19 @@ frontend/.env
 whatsapp-bot/session/
 whatsapp-bot/auth_info/
 whatsapp-bot/data/
+whatsapp-bot/backups/
+backups/
+*.lock
+whatsapp-bot/session.lock
 whatsapp-bot/alerts.json
 whatsapp-bot/price_history.json
 whatsapp-bot/analytics.json
 whatsapp-bot/awinRotationState.json
+whatsapp-bot/pechinchouHistory.json
+whatsapp-bot/dedupState.json
+whatsapp-bot/queueState.json
+whatsapp-bot/shopeeRotationState.json
+whatsapp-bot/tiktokRotationState.json
 
 # Logs & temp files
 *.log

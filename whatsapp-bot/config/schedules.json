@@ -1,0 +1,46 @@
+{
+  "timezone": "America/Sao_Paulo",
+  "nightMode": {
+    "enabled": false,
+    "start": "23:30",
+    "end": "07:30"
+  },
+  "antiFlood": {
+    "minDelaySeconds": 75,
+    "maxDelaySeconds": 145,
+    "maxMessagesPerHour": 24,
+    "maxBatchCount": 10,
+    "maxQueueDay": 30,
+    "maxQueueNight": 10,
+    "maxRetries": 3
+  },
+  "intervals": {
+    "rotationMinutes": 3,
+    "pechinchouMinutes": 5,
+    "awinApiSyncHours": 6
+  },
+  "rotation": {
+    "voucherEvery": 6,
+    "voucherCooldownDays": 7,
+    "brandShareCap": 0.12,
+    "recentBrandsBlock": 3,
+    "catalogTurns": ["tiktok", "nike", "shopee", "awin", "magalu"]
+  },
+  "dedup": {
+    "ttlHours": 24,
+    "maxEntries": 5000
+  },
+  "dailyCrons": {
+    "morningSummary": "0 9 * * *",
+    "lunchOffer": "0 12 * * *",
+    "shopee14h": "0 14 * * *",
+    "shopee15h": "0 15 * * *",
+    "afternoonWork": "0 16 * * *",
+    "tiktokShowcase": "30 17 * * *",
+    "holidayGift": "0 18 * * *",
+    "eveningLeisure": "30 19 * * *",
+    "dailyTop5": "0 20 * * *",
+    "nightGamers": "0 22 * * *",
+    "weeklyAwinFeedSync": "30 4 * * 1"
+  }
+}

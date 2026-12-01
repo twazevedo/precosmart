@@ -1,7 +1,6 @@
 /**
- * @file envLoader.js — Carregador de variáveis de ambiente com fallback automático
- * Se o arquivo .env não existir (ex: clone em novo computador), carrega os valores padrão
- * e recria o .env automaticamente sem exigir configuração manual.
+ * @file envLoader.js — Carregador de variáveis de ambiente com defaults não-sensíveis
+ * Segredos e chaves de API NUNCA ficam hardcoded aqui; devem vir exclusivamente do `.env` ou ambiente.
  */
 'use strict';
 
@@ -21,9 +20,18 @@ const DEFAULTS = {
   AFFILIATE_AWIN: '3077915',
   AFFILIATE_BOTICARIO: '27065696',
   // ⚠️ SEGREDOS: defina APENAS nas variáveis de ambiente (.env ou painel de hospedagem)
-  AWIN_API_TOKEN: '',   // env: AWIN_API_TOKEN
-  ML_APP_ID: '8185161956392337',
-  ML_SECRET_KEY: '',    // env: ML_SECRET_KEY
+  AWIN_API_TOKEN: '',
+  AWIN_FEED_API_KEY: '',
+  ML_APP_ID: '',
+  ML_SECRET_KEY: '',
+  ENABLE_AUTO_GIT_SYNC: 'false',
+  ENABLE_NIGHT_MODE: 'false',
+  NIGHT_MODE_START: '23:30',
+  NIGHT_MODE_END: '07:30',
+  ANTI_FLOOD_MIN_SECONDS: '75',
+  ANTI_FLOOD_MAX_SECONDS: '145',
+  MAX_MESSAGES_PER_HOUR: '24',
+  DEDUP_TTL_HOURS: '24',
   AWIN_MID_NIKE: '17652',
   AWIN_MID_OLYMPIKUS: '17698',
   AWIN_MID_KABUM: '17729',
@@ -48,7 +56,6 @@ const DEFAULTS = {
 
 const envPath = path.join(__dirname, '.env');
 
-// Se o arquivo .env não existir, cria automaticamente com as configurações padrão
 if (!fs.existsSync(envPath) && !process.env.RENDER && process.env.NODE_ENV !== 'production') {
   console.warn('[ALERTA] Arquivo .env não encontrado. Crie um manualmente baseado no .env.example.');
 }
@@ -58,17 +65,16 @@ if (fs.existsSync(envPath)) {
   for (const line of lines) {
     const trimmed = line.trim();
     if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
-      const [k, ...v] = trimmed.split('=');
-      const key = k.trim();
-      const val = v.join('=').trim().replace(/^["']|["']$/g, '');
-      if (key && !process.env[key]) {
+      const eqIdx = trimmed.indexOf('=');
+      const key = trimmed.substring(0, eqIdx).trim();
+      const val = trimmed.substring(eqIdx + 1).trim().replace(/^["']|["']$/g, '').replace(/\r$/, '');
+      if (key && !(key in process.env)) {
         process.env[key] = val;
       }
     }
   }
 }
 
-// Garante que qualquer variável não definida assuma o default oficial
 for (const [key, val] of Object.entries(DEFAULTS)) {
   if (!process.env[key]) {
     process.env[key] = val;

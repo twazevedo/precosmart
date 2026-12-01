@@ -3,23 +3,26 @@
  */
 'use strict';
 
-const fs = require('fs');
 const path = require('path');
+const { readJsonSafeSync, writeJsonAtomic, writeJsonAtomicSync } = require('./atomicFile');
 
 const HISTORY_FILE = path.join(__dirname, 'price_history.json');
-let history = {};
-
+const MAX_HISTORY_ENTRIES = 5000;
+let history = readJsonSafeSync(HISTORY_FILE, {}) || {};
 let saveTimeout = null;
 
-try {
-  if (fs.existsSync(HISTORY_FILE)) {
-    const data = fs.readFileSync(HISTORY_FILE, 'utf8');
-    history = JSON.parse(data || '{}');
-  } else {
-    history = {};
+function pruneHistoryIfNeeded() {
+  const keys = Object.keys(history);
+  if (keys.length <= MAX_HISTORY_ENTRIES) return;
+  const sorted = keys.sort((a, b) => {
+    const ta = Date.parse(history[a]?.lastSeen || 0) || 0;
+    const tb = Date.parse(history[b]?.lastSeen || 0) || 0;
+    return ta - tb;
+  });
+  const toRemove = sorted.length - MAX_HISTORY_ENTRIES;
+  for (let i = 0; i < toRemove; i++) {
+    delete history[sorted[i]];
   }
-} catch (err) {
-  history = {};
 }
 
 function loadHistory() {
@@ -29,16 +32,28 @@ function loadHistory() {
 function saveHistory() {
   if (saveTimeout) clearTimeout(saveTimeout);
   saveTimeout = setTimeout(async () => {
+    saveTimeout = null;
     try {
-      await fs.promises.writeFile(HISTORY_FILE, JSON.stringify(history, null, 2), 'utf8');
-    } catch (err) {}
+      pruneHistoryIfNeeded();
+      await writeJsonAtomic(HISTORY_FILE, history, 2);
+    } catch (err) {
+      console.warn('[DEALSCORE] Falha ao persistir price_history.json:', err.message);
+    }
   }, 1000);
+  if (typeof saveTimeout.unref === 'function') saveTimeout.unref();
 }
 
 function saveHistorySync() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
   try {
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(history, null, 2), 'utf8');
-  } catch (e) {}
+    pruneHistoryIfNeeded();
+    writeJsonAtomicSync(HISTORY_FILE, history, 2);
+  } catch (e) {
+    console.warn('[DEALSCORE] Falha ao salvar sincronamente price_history.json:', e.message);
+  }
 }
 
 process.once('SIGTERM', saveHistorySync);
@@ -58,13 +73,6 @@ function normalizeProductKey(keyOrTitle) {
     .join('_');
 }
 
-/**
- * Avalia o desconto e a qualidade da oferta em escala de 1.0 a 10.0
- * @param {string} keyOrTitle - Nome ou identificador canônico do produto
- * @param {number} currentPrice - Preço atual da promoção
- * @param {number|null} oldPrice - Preço de referência / De (opcional)
- * @returns {object} Detalhes do score e badge formatada
- */
 function evaluateDeal(keyOrTitle, currentPrice, oldPrice = null) {
   if (!currentPrice || currentPrice <= 0) {
     return {
@@ -89,7 +97,6 @@ function evaluateDeal(keyOrTitle, currentPrice, oldPrice = null) {
   const newCount = record.count + 1;
   const newAvg = ((record.avg * record.count) + currentPrice) / newCount;
 
-  // Atualiza histórico
   history[key] = {
     min: minPrice,
     max: maxPrice,
@@ -99,7 +106,6 @@ function evaluateDeal(keyOrTitle, currentPrice, oldPrice = null) {
   };
   saveHistory();
 
-  // Cálculo de desconto percentual
   let discountPct = 0;
   if (oldPrice && oldPrice > currentPrice) {
     discountPct = Math.round(((oldPrice - currentPrice) / oldPrice) * 100);
@@ -107,7 +113,6 @@ function evaluateDeal(keyOrTitle, currentPrice, oldPrice = null) {
     discountPct = Math.round(((newAvg - currentPrice) / newAvg) * 100);
   }
 
-  // Pontuação baseada em desconto e mínima histórica
   let score = 6.0;
   if (isAllTimeLow && newCount > 1) {
     score = 9.8;
@@ -153,5 +158,7 @@ function evaluateDeal(keyOrTitle, currentPrice, oldPrice = null) {
 
 module.exports = {
   evaluateDeal,
-  normalizeProductKey
+  normalizeProductKey,
+  loadHistory,
+  saveHistorySync
 };

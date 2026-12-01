@@ -1,25 +1,23 @@
-const fs = require('fs');
+'use strict';
+
 const path = require('path');
+const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 
 const CATALOG_PATH = path.join(__dirname, 'tiktokCatalog.json');
+const ROTATION_STATE_PATH = path.join(__dirname, 'tiktokRotationState.json');
 
 function loadTikTokCatalog() {
-  try {
-    if (!fs.existsSync(CATALOG_PATH)) {
-      fs.writeFileSync(CATALOG_PATH, '[]', 'utf8');
-      return [];
-    }
-    const data = fs.readFileSync(CATALOG_PATH, 'utf8');
-    return JSON.parse(data) || [];
-  } catch (err) {
-    console.error('[TikTokCatalog] Erro ao carregar catálogo:', err.message);
-    return [];
+  const data = readJsonSafeSync(CATALOG_PATH, null);
+  if (Array.isArray(data)) return data;
+  if (data === null) {
+    try { writeJsonAtomicSync(CATALOG_PATH, [], 2); } catch (_) {}
   }
+  return [];
 }
 
 function saveTikTokCatalog(catalog) {
   try {
-    fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), 'utf8');
+    writeJsonAtomicSync(CATALOG_PATH, catalog, 2);
     return true;
   } catch (err) {
     console.error('[TikTokCatalog] Erro ao salvar catálogo:', err.message);
@@ -61,15 +59,28 @@ function removeTikTokProduct(id) {
   return false;
 }
 
-let currentIndex = 0;
+let currentIndex = null;
+function loadCursor() {
+  if (currentIndex !== null) return currentIndex;
+  const st = readJsonSafeSync(ROTATION_STATE_PATH, { index: 0 });
+  currentIndex = Number.isInteger(st?.index) && st.index >= 0 ? st.index : 0;
+  return currentIndex;
+}
+
+function saveCursor(idx) {
+  currentIndex = idx;
+  try {
+    writeJsonAtomicSync(ROTATION_STATE_PATH, { index: idx, updatedAt: new Date().toISOString() }, 0);
+  } catch (_) {}
+}
+
 function getNextTikTokProduct() {
   const catalog = loadTikTokCatalog().filter((p) => p.active !== false);
   if (catalog.length === 0) return null;
-  if (currentIndex >= catalog.length) {
-    currentIndex = 0;
-  }
-  const product = catalog[currentIndex];
-  currentIndex = (currentIndex + 1) % catalog.length;
+  let idx = loadCursor();
+  if (idx >= catalog.length) idx = 0;
+  const product = catalog[idx];
+  saveCursor((idx + 1) % catalog.length);
   return product;
 }
 

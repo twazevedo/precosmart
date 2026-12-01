@@ -1,36 +1,24 @@
 /**
- * @file bot.js — PreçoSmart WhatsApp Bot v2.0
- * @description Serviço web oficial com:
- *   • Baileys (WhatsApp via WebSocket puro — sem Chrome)
- *   • Dashboard web acessível via navegador
- *   • Agendador node-cron 4x ao dia
- *   • QR Code servido como imagem no navegador
- *   • Log de mensagens em memória
- *
- * DEPLOY no Render.com:
- *   Build Command: npm install
- *   Start Command: node bot.js
- *   Root Directory: whatsapp-bot
+ * @file bot.js — PreçoSmart WhatsApp Bot v3.0 (Hardened 24/7 Production Architecture)
+ * @description Serviço autônomo de ofertas via Baileys com:
+ *   • Trava exclusiva de sessão (SessionLock fora da pasta session/) com fail-fast
+ *   • Fila centralizada anti-ban persistente com jitter aleatório e limite horário (DispatchQueue)
+ *   • Deduplicação unificada persistente entre todos os canais (DedupStore)
+ *   • Agendamentos recursivos anti-sobreposição e configuração centralizada (config/*.json)
+ *   • Reconexão com backoff exponencial + parada limpa em conflito 440
+ *   • Graceful shutdown via IPC autenticado com guardian.js
  */
 'use strict';
 
-// ── Tratamento Global de Exceções e Rejeições (Impede que o Node.js caia) ───
-process.on('uncaughtException', (err) => {
-  console.error('[FATAL uncaughtException]', err);
-  try { logEntry('FATAL', `uncaughtException: ${err.message}`); } catch (e) {}
-});
-
-process.on('unhandledRejection', (reason) => {
-  console.error('[WARN unhandledRejection]', reason);
-  try { logEntry('WARN', `unhandledRejection: ${reason?.message || reason}`); } catch (e) {}
-});
-
-
 require('./envLoader');
+
 const path             = require('path');
 const fs               = require('fs');
+const crypto           = require('crypto');
 const https            = require('https');
 const http             = require('http');
+const os               = require('os');
+const { execFile }     = require('child_process');
 const QRCode           = require('qrcode');
 const cron             = require('node-cron');
 const express          = require('express');
@@ -40,28 +28,28 @@ const {
   default: makeWASocket,
   DisconnectReason,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  downloadContentFromMessage
 } = require('@whiskeysockets/baileys');
 
-const { PRODUCTS, getDailyProduct, getRandomProduct, getTopDeals, getProductByCategories, getNextMagaluProduct } = require('./catalog');
+const { PRODUCTS, getRandomProduct, getTopDeals, getProductByCategories, getNextMagaluProduct } = require('./catalog');
 const { getNextShopeeProduct, getShopeeCatalogCount, getSpecificShopeeDeal, getNextHolidayGiftDeal } = require('./shopeeCatalog');
 const { shortenLinksInText } = require('./linkShortener');
 const { buildOfferMessage, buildMorningMessage, buildWelcomeMessage, buildFlashSaleMessage, buildTikTokShowcaseMessage, buildTikTokProductMessage } = require('./formatter');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
-const { addAlert, removeAlert, getUserAlerts, getAllAlerts, checkMatchingAlerts, countTotalAlerts } = require('./alerts');
-const { extractOfferFromImage } = require('./geminiVision');
-function notifyAdmin(type, msg) { logEntry('ADMIN_NOTIFY', `[${type}] ${msg}`); return Promise.resolve(); }
-const { createShortLink, recordClick, getAnalyticsSummary } = require('./analytics');
+const { getAllAlerts, checkMatchingAlerts, countTotalAlerts, initAlerts } = require('./alerts');
+const { recordClick, getAnalyticsSummary, initAnalytics } = require('./analytics');
 const { fetchCuratedDeals } = require('./crawler');
-const { requireApiAuth, isValidApiKey, extractApiKey, securityHeaders, maskSensitiveData } = require('./security');
-const { 
+const { requireApiAuth, securityHeaders, maskSensitiveData } = require('./security');
+const awinCatalog = require('./awinCatalog');
+const {
   getNextAwinDeal,
-  getNextBrandDeal, 
-  getSpecificKabumDeal, 
-  getSpecificNikeDeal, 
-  getSpecificOlympikusDeal, 
-  getSpecificClovisDeal, 
-  getSpecificAmazonDeal, 
+  getNextBrandDeal,
+  getSpecificKabumDeal,
+  getSpecificNikeDeal,
+  getSpecificOlympikusDeal,
+  getSpecificClovisDeal,
+  getSpecificAmazonDeal,
   getSpecificMLDeal,
   getSpecificLegoDeal,
   getSpecificNinjaDeal,
@@ -77,14 +65,33 @@ const {
   getSpecificVenancioDeal,
   getSpecificPumaDeal,
   getSpecificMizunoDeal,
-  getSpecificHavaianasDeal
-} = require('./awinCatalog');
+  getSpecificHavaianasDeal,
+  reloadCatalog,
+  unmarkRotationItem
+} = awinCatalog;
 const { syncAwinPromotions } = require('./awinApiSync');
-const { upgradeToHdImage, isSafePublicUrl } = require('./mirror');
+const {
+  upgradeToHdImage,
+  isSafePublicUrl,
+  isSafePublicUrlAsync,
+  processMessageText,
+  extractProductKeyword,
+  extractCanonicalId,
+  fetchOgImage,
+  isCompetitorUrl
+} = require('./mirror');
 const { fetchAllGarimpeirosDeals } = require('./garimpeirosCrawler');
 const { fetchPechinchouDeals, fetchAffiliatedStoresDeals } = require('./pechinchouCrawler');
-const { createStore } = require('./db');
-const { startHourlyGitSync, runGitSync } = require('./autoGitSync');
+const { initDatabase, getMongoClient, closeDatabase, createStore } = require('./db');
+const { useMongoDBAuthState } = require('./mongoAuth');
+const { startHourlyGitSync, stopHourlyGitSync, runGitSync } = require('./autoGitSync');
+const rotationState = require('./rotationState');
+const dealScore = require('./dealScore');
+const SessionLock = require('./sessionLock');
+const { LRUCache } = require('./lruCache');
+const DispatchQueue = require('./dispatchQueue');
+const { defaultDedupStore } = require('./dedupStore');
+const { loadSchedulesConfig, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
 
 let sharp = null;
 try {
@@ -93,28 +100,155 @@ try {
   console.warn('[WARN] sharp não disponível para processamento de imagem:', e.message);
 }
 
-/**
- * Baixa e converte qualquer imagem (WebP, GIF, PNG, AVIF) para JPEG padrão RGB com fundo branco.
- * Elimina 100% o bug de fotos quebradas/placeholder cinza com exclamação no WhatsApp.
- */
+// ── Configurações Principais ─────────────────────────────────────────────────
+const PORT              = Number(process.env.PORT || 3002);
+const TARGET_GROUP      = process.env.WA_GROUP_NAME || 'PreçoSmart | Ofertas & Achadinhos 🔥';
+const SESSION_DIR       = process.env.RENDER_DISK_MOUNT_PATH
+                            ? path.join(process.env.RENDER_DISK_MOUNT_PATH)
+                            : path.join(__dirname, 'session');
+const LOCK_PATH         = process.env.SESSION_LOCK_PATH || SessionLock.DEFAULT_LOCK_PATH;
+const GROUP_INVITE_CODE = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
+const MAX_LOG_ENTRIES   = 150;
+const FALLBACK_WA_VERSION = [2, 3000, 1015901307];
+
+// ── Estado Global & Caches Limitados (Zero Memory Leak) ──────────────────────
+let globalSessionLock     = null;
+let httpServer            = null;
+let isShuttingDown        = false;
+let isAutoPilotActive     = process.env.AUTO_PILOT_ENABLED !== 'false';
+let waSocket              = null;
+let qrCodeDataUrl         = null;
+let isConnected           = false;
+let groupJid              = null;
+let instagramWebhookUrl   = process.env.INSTAGRAM_WEBHOOK_URL || null;
+
+const messageLog          = [];
+const messageStore        = new LRUCache({ maxSize: 1000, ttlMs: 24 * 60 * 60 * 1000 });
+const groupMetadataCache  = new LRUCache({ maxSize: 200,  ttlMs: 15 * 60 * 1000 });
+const mediaCache          = new LRUCache({ maxSize: 50,   ttlMs: 6 * 60 * 60 * 1000 });
+const botRequestCounts    = new LRUCache({ maxSize: 1000, ttlMs: 5 * 60 * 1000 });
+
+let reconnectTimer        = null;
+let reconnectAttempts     = 0;
+let groupsSynced          = false;
+let initialDispatchDone   = false;
+let initialPechinchouDone = false;
+let cronJobsInitialized   = false;
+const scheduledCronTasks  = [];
+
+// Timers recursivos anti-sobreposição
+let rotationLoopTimer     = null;
+let rotationInFlight      = false;
+let pechinchouLoopTimer   = null;
+let pechinchouInFlight    = false;
+let awinSyncLoopTimer     = null;
+let awinSyncInFlight      = false;
+let keepAliveTimer        = null;
+
+const SOURCE_INVITE_CODES = process.env.SOURCE_INVITE_CODES
+  ? process.env.SOURCE_INVITE_CODES.split(',').map((s) => s.trim()).filter(Boolean)
+  : [];
+let sourceGroupJids = (process.env.SOURCE_GROUP_JIDS || '120363400174291332@g.us,120363401387826946@g.us')
+  .split(/[,;\s]+/)
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+// ── Logging & Alertas Administrativos ────────────────────────────────────────
+function logEntry(type, text) {
+  const safeText = maskSensitiveData(String(text || ''));
+  const entry = { time: new Date().toISOString(), type: String(type || 'INFO'), text: safeText };
+  messageLog.unshift(entry);
+  if (messageLog.length > MAX_LOG_ENTRIES) messageLog.pop();
+  console.log(`[${entry.type}] ${entry.text}`);
+  try {
+    const t = entry.type;
+    if (t === 'CONNECTED') globalThis.__connectedAt = Date.now();
+    else if (t === 'DISCONNECTED') globalThis.__connectedAt = 0;
+  } catch (_) {}
+}
+
+async function notifyAdmin(type, msg) {
+  logEntry('ADMIN_NOTIFY', `[${type}] ${msg}`);
+  const webhook = (process.env.ADMIN_ALERT_WEBHOOK_URL || '').trim();
+  if (!webhook || !isSafePublicUrl(webhook)) return;
+  try {
+    await axios.post(webhook, {
+      app: 'precosmart-bot',
+      type,
+      message: maskSensitiveData(String(msg || '')),
+      pid: process.pid,
+      timestamp: new Date().toISOString()
+    }, { timeout: 5000 });
+  } catch (err) {
+    console.warn('[ADMIN_NOTIFY] Falha ao enviar webhook de alerta:', err.message);
+  }
+}
+
+function getTargetJids() {
+  const envJids = (process.env.WA_GROUP_JID || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return envJids.length > 0 ? envJids : (groupJid ? [groupJid] : []);
+}
+
+function isNightQuietHours() {
+  return isWithinQuietHours(new Date(), process.env);
+}
+
+function clampBatchCount(raw, defaultVal = 1) {
+  const maxBatch = getAntiFloodConfig().maxBatchCount || 10;
+  const parsed = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return Math.min(defaultVal, maxBatch);
+  return Math.min(parsed, maxBatch);
+}
+
+// ── Validação Rigorosa de Imagens (Content-Type + Magic Bytes + Anti-SSRF) ──
+function isValidImageBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return true;
+  // PNG: 89 50 4E 47
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return true;
+  // GIF: GIF8
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+  // WebP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return true;
+  // AVIF / HEIC: ....ftyp
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return true;
+  return false;
+}
+
 async function prepareWhatsAppImage(source) {
   if (!source) return null;
   try {
     let buf = null;
     if (Buffer.isBuffer(source)) {
       buf = source;
-    } else if (typeof source === 'string' && source.startsWith('http')) {
+    } else if (typeof source === 'string' && /^https?:\/\//i.test(source)) {
+      if (!(await isSafePublicUrlAsync(source))) {
+        logEntry('WARN', `URL de imagem bloqueada por validação anti-SSRF: ${source.substring(0, 80)}`);
+        return null;
+      }
       const res = await axios.get(source, {
         responseType: 'arraybuffer',
+        maxContentLength: 8 * 1024 * 1024,
+        maxRedirects: 3,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
         },
         timeout: 9000
       });
-      const finalUrl = res.request?.res?.responseUrl || '';
+      const finalUrl = res.request?.res?.responseUrl || source;
+      if (finalUrl !== source && !(await isSafePublicUrlAsync(finalUrl))) {
+        logEntry('WARN', `Redirect de imagem bloqueado por anti-SSRF: ${finalUrl.substring(0, 80)}`);
+        return null;
+      }
       if (finalUrl.includes('img-not-available') || finalUrl.includes('O@2x.gif')) {
         logEntry('WARN', `Imagem descartada por ser placeholder de erro: ${finalUrl}`);
+        return null;
+      }
+      const contentType = String(res.headers['content-type'] || '').toLowerCase();
+      if (contentType && !contentType.startsWith('image/') && !contentType.includes('octet-stream')) {
+        logEntry('WARN', `Imagem descartada por Content-Type inválido (${contentType}): ${source.substring(0, 80)}`);
         return null;
       }
       if (res.status === 200 && res.data && res.data.length > 0) {
@@ -123,7 +257,11 @@ async function prepareWhatsAppImage(source) {
     }
 
     if (!buf || buf.length < 3000) {
-      if (buf && buf.length > 0) logEntry('WARN', `Imagem descartada por tamanho minúsculo (${buf.length}b): ${source}`);
+      if (buf && buf.length > 0) logEntry('WARN', `Imagem descartada por tamanho minúsculo (${buf.length}b)`);
+      return null;
+    }
+    if (!isValidImageBuffer(buf)) {
+      logEntry('WARN', 'Imagem descartada: bytes iniciais não correspondem a formato de imagem válido (possível HTML/Cloudflare).');
       return null;
     }
 
@@ -141,119 +279,167 @@ async function prepareWhatsAppImage(source) {
   }
 }
 
-// ── Configurações ────────────────────────────────────────────────────────────
-const PORT             = process.env.PORT || 3002;
-const TARGET_GROUP     = process.env.WA_GROUP_NAME || 'PreçoSmart Ofertas 🔥';
-// No Render.com o disco persistente é montado em /opt/render/project/src/session
-const SESSION_DIR      = process.env.RENDER_DISK_MOUNT_PATH
-                          ? path.join(process.env.RENDER_DISK_MOUNT_PATH)
-                          : path.join(__dirname, 'session');
-const MAX_LOG_ENTRIES  = 100;
-
-// Anti-duplicação de comandos
-const processedCommandIds = new Set();
-const lastCommandExecution = new Map(); // key: senderPhone+command -> timestamp
-
-// Cache com TTL de 6 horas para impedir qualquer oferta duplicada no grupo VIP
-const recentDealCache = new Map(); // key -> timestamp
-const DEDUP_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, ts] of recentDealCache.entries()) {
-    if (now - ts > DEDUP_TTL_MS) recentDealCache.delete(key);
-  }
-}, 5 * 60 * 1000);
-
-function isDuplicateDeal(canonicalIds, keyword, rawText) {
-
-  for (const id of canonicalIds) {
-    if (id && recentDealCache.has('id:' + id)) return true;
+// ── Entrega Real de um Item da Fila Anti-Ban ─────────────────────────────────
+async function executeQueuedDelivery(item) {
+  if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') {
+    return { delivered: 0, reason: 'disconnected' };
   }
 
-  if (keyword && keyword.length > 8) {
-    const kwKey = 'kw:' + keyword.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (recentDealCache.has(kwKey)) return true;
+  // 1. Normaliza texto ANTES de qualquer checagem (corrige bug deal.caption sem deal.text)
+  const rawText = String(item.text || item.caption || '').trim();
+  if (!rawText) {
+    logEntry('QUEUE', '⚠️ Oferta descartada: texto vazio.');
+    return { delivered: 0, skipped: true, reason: 'empty_text' };
   }
 
-  const clean = (rawText || '')
-    .replace(/(https?:\/\/[^\s]+)/g, '')
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .toLowerCase()
-    .substring(0, 70);
-  if (clean.length > 15 && recentDealCache.has('txt:' + clean)) return true;
+  // 2. Salvaguarda universal contra links de grupos/canais concorrentes
+  if (isCompetitorUrl(rawText)) {
+    logEntry('WARN', 'Bloqueado disparo de oferta com link de grupo/canal concorrente residual na fila!');
+    return { delivered: 0, skipped: true, reason: 'competitor_url' };
+  }
 
-  return false;
+  // 3. Deduplicação unificada persistente (checagem pré-envio)
+  const urlsInText = rawText.match(/(https?:\/\/[^\s]+)/g) || [];
+  const extractedIds = urlsInText.map(extractCanonicalId).filter(Boolean);
+  const canonicalIds = [...new Set([...(item.canonicalIds || []), ...extractedIds])];
+  const keyword = item.keyword || item.title || extractProductKeyword(rawText);
+
+  if (!item.skipDedup && defaultDedupStore.isDuplicate({ canonicalIds, keyword, rawText })) {
+    logEntry('SKIP', `Deduplicação unificada: oferta já postada recentemente [${keyword || 'Produto'}]`);
+    return { delivered: 0, skipped: true, reason: 'duplicate' };
+  }
+
+  const jidsToSend = getTargetJids().filter((j) => j.endsWith('@g.us'));
+  if (jidsToSend.length === 0) {
+    logEntry('WARN', 'Nenhum grupo VIP @g.us configurado para envio.');
+    return { delivered: 0, reason: 'no_target_group' };
+  }
+
+  // 4. Preparação de mídia HD com fallback seguro
+  let imgPayload = null;
+  if (item.buffer && item.type !== 'video') {
+    imgPayload = await prepareWhatsAppImage(item.buffer);
+  } else if (item.imageUrl) {
+    const hdUrl = upgradeToHdImage(item.imageUrl) || item.imageUrl;
+    imgPayload = await prepareWhatsAppImage(hdUrl);
+  }
+
+  if (!imgPayload && item.type !== 'video' && urlsInText.length > 0) {
+    try {
+      const ogImg = await fetchOgImage(urlsInText[0]);
+      if (ogImg) {
+        const hdOgImg = upgradeToHdImage(ogImg) || ogImg;
+        imgPayload = await prepareWhatsAppImage(hdOgImg);
+        if (imgPayload) {
+          logEntry('IMG', `Foto oficial HD extraída via OG: ${hdOgImg.substring(0, 65)}...`);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 5. Encurtamento de links e envio efetivo (ZERO marcação fantasma!)
+  const finalText = await shortenLinksInText(rawText);
+  let deliveredCount = 0;
+
+  for (const targetJid of jidsToSend) {
+    try {
+      let sentMsg = null;
+      if (item.type === 'video' && item.buffer) {
+        sentMsg = await waSocket.sendMessage(targetJid, { video: item.buffer, caption: finalText, mimetype: 'video/mp4' });
+      } else if (item.type === 'video' && item.videoUrl) {
+        sentMsg = await waSocket.sendMessage(targetJid, { video: { url: item.videoUrl }, caption: finalText, mimetype: 'video/mp4' });
+      } else if (imgPayload) {
+        sentMsg = await waSocket.sendMessage(targetJid, { image: imgPayload, mimetype: 'image/jpeg', caption: finalText });
+      } else {
+        sentMsg = await waSocket.sendMessage(targetJid, { text: finalText });
+      }
+      if (sentMsg?.key?.id && sentMsg?.message) {
+        messageStore.set(sentMsg.key.id, sentMsg);
+      }
+      deliveredCount++;
+    } catch (sendErr) {
+      logEntry('WARN', `Falha ao enviar mídia no grupo ${targetJid}, tentando texto: ${sendErr.message}`);
+      try {
+        const fallbackMsg = await waSocket.sendMessage(targetJid, { text: finalText });
+        if (fallbackMsg?.key?.id && fallbackMsg?.message) {
+          messageStore.set(fallbackMsg.key.id, fallbackMsg);
+        }
+        deliveredCount++;
+      } catch (textErr) {
+        logEntry('ERROR', `Falha definitiva ao enviar para ${targetJid}: ${textErr.message}`);
+      }
+    }
+  }
+
+  // 6. Registra sucesso e deduplicação SOMENTE após entrega real confirmada!
+  if (deliveredCount > 0) {
+    globalThis.__lastDispatchAt = Date.now();
+    if (!item.skipDedup) {
+      defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
+    }
+    logEntry('SENT', `[${item.source || 'QUEUE'}] Oferta entregue em ${deliveredCount} grupo(s): ${item.title || keyword || 'Oferta'} | Fila restante: ${dispatchQueue.length}`);
+
+    try {
+      const matchedAlerts = checkMatchingAlerts(finalText);
+      for (const m of matchedAlerts) {
+        logEntry('ALERT_MATCH', `Alerta "${m.query}" acionado no radar (privado desativado por privacidade)`);
+      }
+    } catch (alertErr) {
+      logEntry('WARN', 'Falha ao verificar alertas: ' + alertErr.message);
+    }
+  }
+
+  return { delivered: deliveredCount, reason: deliveredCount > 0 ? 'ok' : 'send_failed' };
 }
 
-function registerSentDeal(canonicalIds, keyword, rawText) {
-  const now = Date.now();
-  for (const id of canonicalIds) {
-    if (id) recentDealCache.set('id:' + id, now);
-  }
-  if (keyword && keyword.length > 8) {
-    const kwKey = 'kw:' + keyword.toLowerCase().replace(/[^a-z0-9]/g, '');
-    recentDealCache.set(kwKey, now);
-  }
-  const clean = (rawText || '')
-    .replace(/(https?:\/\/[^\s]+)/g, '')
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .toLowerCase()
-    .substring(0, 70);
-  if (clean.length > 15) {
-    recentDealCache.set('txt:' + clean, now);
-  }
-}
+// Instância única da Fila Centralizada Anti-Ban
+const dispatchQueue = new DispatchQueue({
+  getConfig: () => getAntiFloodConfig(process.env),
+  isConnected: () => Boolean(isConnected && waSocket),
+  isPaused: () => !isAutoPilotActive,
+  isNightQuietHours: () => isNightQuietHours(),
+  sendFn: executeQueuedDelivery,
+  onPermanentFailure: (item) => {
+    if (item && item._rotationMeta) {
+      unmarkRotationItem(item._rotationMeta).catch(() => {});
+    }
+  },
+  log: logEntry
+});
 
 /**
- * Código de convite do grupo WhatsApp oficial PreçoSmart.
+ * Enfileira produto estruturado (catalog.js / shopeeCatalog.js) na fila anti-ban.
+ * Sem marcação fantasma (anti-ban).
  */
-const GROUP_INVITE_CODE = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
-
-// ── Estado Global ────────────────────────────────────────────────────────────
-function getTargetJids() {
-  const envJids = (process.env.WA_GROUP_JID || '').split(',').map(x => x.trim()).filter(Boolean);
-  return envJids.length > 0 ? envJids : (groupJid ? [groupJid] : []);
+function enqueueProductOffer(product, caption, options = {}) {
+  if (!product || !caption) return { accepted: false, reason: 'invalid_product' };
+  const canonicalIds = [];
+  if (product.id) canonicalIds.push(String(product.id));
+  if (product.directUrl) {
+    const cid = extractCanonicalId(product.directUrl);
+    if (cid) canonicalIds.push(cid);
+  }
+  return dispatchQueue.enqueue({
+    type: product.videoUrl ? 'video' : (product.imageUrl ? 'image' : 'text'),
+    videoUrl: product.videoUrl || null,
+    imageUrl: product.imageUrl || null,
+    text: caption,
+    title: product.title || '',
+    store: product.storeLabel || product.quotes?.[0]?.store || 'PreçoSmart',
+    url: product.directAffiliateUrl || product.quotes?.[0]?.url || '',
+    canonicalIds,
+    keyword: product.title || '',
+    source: options.source || 'catalog',
+    force: Boolean(options.force),
+    skipDedup: Boolean(options.skipDedup)
+  }, { priority: Boolean(options.priority), bypassLimit: Boolean(options.bypassLimit) });
 }
-// Piloto automático começa DESLIGADO. Para ligar sem enviar comandos: defina AUTO_PILOT_ENABLED=true no Render.
-let isAutoPilotActive = process.env.AUTO_PILOT_ENABLED !== 'false';
-let waSocket       = null;
-let qrCodeDataUrl  = null;
-let isConnected    = false;
-let groupJid       = null;
-const messageLog   = [];
-const messageStore = new Map();
 
-// Restaura estado persistente do piloto automático do MongoDB/disco
-(async () => {
-  try {
-    const st = await rotationState.load();
-    if (st && typeof st.isAutoPilotActive === 'boolean') {
-      isAutoPilotActive = st.isAutoPilotActive;
-      logEntry('BOOT', `Estado do piloto automático restaurado: ${isAutoPilotActive ? 'ATIVO' : 'PAUSADO'}`);
-    }
-  } catch (e) {}
-})();
-const groupMetadataCache = new Map();
-let mongoClient = null;
-
-// ── Sistema Anti-Flood e Deduplicação ─────────────────────────────────────────
-const ANTI_FLOOD_DELAY_MS = parseInt(process.env.ANTI_FLOOD_DELAY_SECONDS || '75', 10) * 1000; // Intervalo de 3 minutos entre ofertas
-const dealQueue           = [];
-let isWorkerActive        = false;
-let globalQueueWorker     = null;
-function triggerDealQueueWorker() { if (globalQueueWorker) { globalQueueWorker().catch(() => {}); } }
-let lastDealSentAt        = 0;
-
-// ── Modo Noturno e Integração Instagram ───────────────────────────────────────
-let instagramWebhookUrl   = process.env.INSTAGRAM_WEBHOOK_URL || null;
-
-
-// ── Teste de 30 minutos: Especial de Natal & Amigo Secreto até R$ 50 ──────
+// ── Teste de 30 minutos: Especial de Natal & Amigo Secreto até R$ 50 ────────
 const HOLIDAY_TEST_TOTAL = 6;
-const HOLIDAY_TEST_INTERVAL_MS = 5 * 60 * 1000; // 5 minutos
+const HOLIDAY_TEST_INTERVAL_MS = 5 * 60 * 1000;
 let holidayTestTimer = null;
-let holidayTestAutoStarted = false;
+let holidayTestInProgress = false;
 let holidayTestState = {
   active: false,
   dispatchedCount: 0,
@@ -265,73 +451,141 @@ let holidayTestState = {
   lastError: null
 };
 
-function isNightQuietHours() {
-  // Modo 24 Horas Contínuo: roda 24h sem pausas noturnas
-  if (process.env.ENABLE_NIGHT_MODE !== 'true') return false;
+async function sendHolidayGiftDeal(source = 'MANUAL') {
+  const deal = await getNextHolidayGiftDeal();
+  if (!deal) throw new Error('Nenhum produto de presente encontrado no catálogo.');
+  if (!isConnected || !waSocket) throw new Error('WhatsApp desconectado no momento.');
+
+  const enqueued = dispatchQueue.enqueue({
+    type: deal.imageUrl ? 'image' : 'text',
+    imageUrl: deal.imageUrl,
+    text: deal.text,
+    title: deal.title,
+    store: deal.store || 'Shopee Oficial',
+    url: deal.url,
+    canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
+    keyword: deal.title,
+    source: `NATAL:${source}`,
+    force: source !== 'CRON-18h'
+  }, { priority: true, bypassLimit: true });
+
+  if (!enqueued.accepted) throw new Error(`Falha ao enfileirar oferta de Natal (${enqueued.reason})`);
+  logEntry('NATAL', `🎁 [${source}] Especial de Natal enfileirado: ${deal.title} (${deal.price || 'N/A'})`);
+  return deal;
+}
+
+async function executeHolidayTestTick() {
+  if (!holidayTestState.active || holidayTestInProgress || isShuttingDown) return;
+
+  if (!isConnected || !waSocket) {
+    logEntry('WARN', `[Teste 30 min] WhatsApp reconectando. Retentando em 15s (${holidayTestState.dispatchedCount + 1}/${HOLIDAY_TEST_TOTAL})...`);
+    holidayTestTimer = setTimeout(executeHolidayTestTick, 15000);
+    return;
+  }
+
+  holidayTestInProgress = true;
   try {
-    const spTimeStr = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour12: false });
-    const [hour, minute] = spTimeStr.split(':').map(Number);
-    if (hour === 23 && minute >= 30) return true;
-    if (hour >= 0 && hour < 7) return true;
-    if (hour === 7 && minute < 30) return true;
-  } catch (e) {}
-  return false;
+    const currentStep = holidayTestState.dispatchedCount + 1;
+    const deal = await sendHolidayGiftDeal(`TESTE-30MIN #${currentStep}/${HOLIDAY_TEST_TOTAL}`);
+    holidayTestState.dispatchedCount++;
+    holidayTestState.dispatchedProducts.push({
+      step: currentStep,
+      time: new Date().toISOString(),
+      title: deal.title,
+      price: deal.price,
+      url: deal.url
+    });
+
+    if (holidayTestState.dispatchedCount >= HOLIDAY_TEST_TOTAL) {
+      holidayTestState.active = false;
+      holidayTestState.nextDispatchAt = null;
+      if (holidayTestTimer) { clearTimeout(holidayTestTimer); holidayTestTimer = null; }
+      logEntry('NATAL_TEST', '🎉 Teste de 30 minutos concluído com sucesso! 6 produtos enfileirados.');
+    } else {
+      holidayTestState.nextDispatchAt = new Date(Date.now() + HOLIDAY_TEST_INTERVAL_MS).toISOString();
+      if (holidayTestTimer) clearTimeout(holidayTestTimer);
+      holidayTestTimer = setTimeout(executeHolidayTestTick, HOLIDAY_TEST_INTERVAL_MS);
+    }
+  } catch (err) {
+    holidayTestState.lastError = err.message;
+    logEntry('ERROR', `[Teste 30 min] Erro no disparo: ${err.message}. Retentando em 20s...`);
+    if (holidayTestState.active && holidayTestState.dispatchedCount < HOLIDAY_TEST_TOTAL) {
+      holidayTestTimer = setTimeout(executeHolidayTestTick, 20000);
+    }
+  } finally {
+    holidayTestInProgress = false;
+  }
 }
 
-// ── Cache de Mídias Públicas para Instagram ──────────────────────────────────
-const mediaCache = new Map();
-
-async function dispatchToInstagram(deal) {
-  // Desativado: Canal desabilitado. O sistema posta EXCLUSIVAMENTE no Grupo VIP WhatsApp.
-  return;
+function startHoliday30MinTest() {
+  if (holidayTestTimer) { clearTimeout(holidayTestTimer); holidayTestTimer = null; }
+  holidayTestState = {
+    active: true,
+    dispatchedCount: 0,
+    totalToDispatch: HOLIDAY_TEST_TOTAL,
+    intervalMinutes: 5,
+    startTime: new Date().toISOString(),
+    nextDispatchAt: new Date(Date.now() + 5000).toISOString(),
+    dispatchedProducts: [],
+    lastError: null
+  };
+  logEntry('NATAL_TEST', '🚀 Teste de 30 minutos iniciado: 6 presentes a cada 5 minutos.');
+  holidayTestTimer = setTimeout(executeHolidayTestTick, 5000);
+  return holidayTestState;
 }
 
-function logEntry(type, text) {
-  const entry = { time: new Date().toISOString(), type, text };
-  messageLog.unshift(entry);
-  if (messageLog.length > MAX_LOG_ENTRIES) messageLog.pop();
-  console.log(`[${entry.type}] ${entry.text}`);
-  // Marcadores de saude lidos pelo guardian.js (/api/health): ultimo envio real e inicio da conexao atual
-  try {
-    const t = String(type), s = String(text);
-    if (t === 'AWIN_WA' || t === 'SENT' || (t === 'MIRROR' && s.startsWith('Oferta postada'))) globalThis.__lastDispatchAt = Date.now();
-    else if (t === 'CONNECTED') globalThis.__connectedAt = Date.now();
-    else if (t === 'DISCONNECTED') globalThis.__connectedAt = 0;
-  } catch (e) {}
-}
-
-// ── Dashboard HTML ───────────────────────────────────────────────────────────
+// ── Express App & Segurança (CORS Restrito + Headers + Rate Limit) ───────────
 const dashboardHtml = fs.readFileSync(path.join(__dirname, 'dashboard', 'index.html'), 'utf8');
-
-// ── Express Dashboard ────────────────────────────────────────────────────────
 const app = express();
 app.set('trust proxy', 1);
 
-// Enable CORS for mobile app & dashboard
+function getAllowedCorsOrigins() {
+  const defaults = [
+    `http://localhost:${PORT}`,
+    `http://127.0.0.1:${PORT}`,
+    'capacitor://localhost',
+    'https://localhost',
+    'http://localhost'
+  ];
+  const extra = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (process.env.RENDER_EXTERNAL_URL) {
+    extra.push(process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, ''));
+  }
+  return new Set([...defaults, ...extra]);
+}
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (origin) {
+    const allowed = getAllowedCorsOrigins();
+    if (allowed.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+      res.header('Access-Control-Allow-Origin', origin);
+      res.header('Vary', 'Origin');
+    }
+  }
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key');
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
+    return res.sendStatus(204);
   }
   next();
 });
 
 app.use(securityHeaders);
 
-// 🛡️ Rate Limiting Anti-DoS
-const botRequestCounts = new Map();
+// Rate Limiting Anti-DoS (com LRUCache limitado em memória)
 app.use((req, res, next) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const windowMs = 60 * 1000;
   const maxPerWindow = 120;
 
-  const record = botRequestCounts.get(ip) || { count: 0, resetTime: now + windowMs };
-  if (now > record.resetTime) {
-    record.count = 0;
-    record.resetTime = now + windowMs;
+  let record = botRequestCounts.get(ip);
+  if (!record || now > record.resetTime) {
+    record = { count: 0, resetTime: now + windowMs };
   }
   record.count++;
   botRequestCounts.set(ip, record);
@@ -342,24 +596,12 @@ app.use((req, res, next) => {
   next();
 });
 
-setInterval(() => {
-  const now = Date.now();
-  for (const [ip, record] of botRequestCounts.entries()) {
-    if (now > record.resetTime) {
-      botRequestCounts.delete(ip);
-    }
-  }
-}, 5 * 60 * 1000);
-
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'dashboard')));
 
-// Endpoint público para fotos reais do feed do Instagram
 app.get('/media/:id.jpg', (req, res) => {
   const item = mediaCache.get(req.params.id);
-  if (!item || !item.buffer) {
-    return res.status(404).send('Media not found');
-  }
+  if (!item || !item.buffer) return res.status(404).send('Media not found');
   res.setHeader('Content-Type', 'image/jpeg');
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.send(item.buffer);
@@ -368,154 +610,85 @@ app.get('/media/:id.jpg', (req, res) => {
 app.get('/', (req, res) => res.send(dashboardHtml));
 
 app.get('/dashboard', (req, res) => {
-  const html = `
-  <!DOCTYPE html>
-  <html lang="pt-BR">
-  <head>
-    <meta charset="UTF-8">
-    <title>Painel do Chefe — PreçoSmart Analytics Pro</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <style>
-      :root {
-        --bg: #0f172a;
-        --card: #1e293b;
-        --border: #334155;
-        --text: #f8fafc;
-        --muted: #94a3b8;
-        --accent: #6366f1;
-        --green: #10b981;
-      }
-      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); margin:0; padding: 24px; color: var(--text); }
-      .container { max-width: 1000px; margin: auto; }
-      header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
-      h1 { font-size: 1.6rem; font-weight: 700; margin: 0; color: #fff; }
-      .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
-      .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
-      .metric-label { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-      .metric-val { font-size: 2.2rem; font-weight: 800; color: #fff; margin-top: 6px; }
-      .metric-sub { font-size: 0.8rem; color: var(--green); margin-top: 4px; }
-      .chart-container { position: relative; height: 260px; margin-top: 16px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-      th, td { text-align: left; padding: 12px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
-      th { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }
-      a { color: var(--accent); text-decoration: none; font-weight: 600; }
-      a:hover { text-decoration: underline; }
-    </style>
-  </head>
-  <body>
-    <div class="container">
-      <header>
-        <h1>📊 PreçoSmart Analytics Pro</h1>
-        <span style="font-size: 0.85rem; color: var(--green); background: rgba(16,185,129,0.15); padding: 6px 12px; border-radius: 999px; font-weight: 600;">● Sistema Operando</span>
-      </header>
-
-      <div class="grid-3">
-        <div class="card">
-          <div class="metric-label">Cliques Registrados</div>
-          <div class="metric-val" id="total-clicks">0</div>
-          <div class="metric-sub">▲ Rastreamento em tempo real</div>
-        </div>
-        <div class="card">
-          <div class="metric-label">Links Únicos Ativos</div>
-          <div class="metric-val" id="total-links">0</div>
-          <div class="metric-sub">Monitorados com tags</div>
-        </div>
-        <div class="card">
-          <div class="metric-label">Conversão Estimada</div>
-          <div class="metric-val" id="est-conv">--</div>
-          <div class="metric-sub">Baseada no DealScore™</div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom: 24px;">
-        <h2 style="font-size: 1rem; margin: 0; color: #fff;">📈 Volume de Cliques por Oferta</h2>
-        <div class="chart-container">
-          <canvas id="clicksChart"></canvas>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2 style="font-size: 1rem; margin: 0 0 8px 0; color: #fff;">🏆 Ranking de Ofertas Mais Clicadas</h2>
-        <div id="table-container">Carregando dados...</div>
-      </div>
+  const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Painel do Chefe — PreçoSmart Analytics Pro</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#6366f1; --green:#10b981; }
+    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); margin:0; padding:24px; color:var(--text); }
+    .container { max-width:1000px; margin:auto; }
+    header { display:flex; align-items:center; justify-content:space-between; margin-bottom:24px; border-bottom:1px solid var(--border); padding-bottom:16px; }
+    h1 { font-size:1.6rem; font-weight:700; margin:0; color:#fff; }
+    .grid-3 { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:24px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; }
+    .metric-label { font-size:.85rem; color:var(--muted); text-transform:uppercase; }
+    .metric-val { font-size:2.2rem; font-weight:800; color:#fff; margin-top:6px; }
+    .metric-sub { font-size:.8rem; color:var(--green); margin-top:4px; }
+    .chart-container { position:relative; height:260px; margin-top:16px; }
+    table { width:100%; border-collapse:collapse; margin-top:12px; }
+    th, td { text-align:left; padding:12px; border-bottom:1px solid var(--border); font-size:.9rem; }
+    th { color:var(--muted); font-size:.8rem; text-transform:uppercase; }
+    a { color:var(--accent); text-decoration:none; font-weight:600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>📊 PreçoSmart Analytics Pro</h1>
+      <span style="font-size:.85rem;color:var(--green);background:rgba(16,185,129,.15);padding:6px 12px;border-radius:999px;font-weight:600;">● Sistema Operando</span>
+    </header>
+    <div class="grid-3">
+      <div class="card"><div class="metric-label">Cliques Registrados</div><div class="metric-val" id="total-clicks">0</div><div class="metric-sub">▲ Tempo real</div></div>
+      <div class="card"><div class="metric-label">Links Únicos Ativos</div><div class="metric-val" id="total-links">0</div><div class="metric-sub">Monitorados com tags</div></div>
+      <div class="card"><div class="metric-label">Conversão Estimada</div><div class="metric-val" id="est-conv">--</div><div class="metric-sub">Baseada no DealScore™</div></div>
     </div>
-
-    <script>
-      let chartInstance = null;
-
-      function escapeHtml(str) {
-        if (!str) return '';
-        return String(str)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#039;');
-      }
-
-      async function loadDashboard() {
-        try {
-          const res = await fetch('/api/analytics');
-          const data = await res.json();
-
-          document.getElementById('total-clicks').innerText = data.totalClicks || 0;
-          document.getElementById('total-links').innerText = data.totalLinks || 0;
-          const convRate = data.totalLinks > 0 ? ((data.totalClicks / data.totalLinks) * 100).toFixed(1) + '%' : '0%';
-          document.getElementById('est-conv').innerText = convRate;
-
-          // Gráfico
-          const labels = (data.topLinks || []).map(l => (l.title || '').substring(0, 18) + '...');
-          const values = (data.topLinks || []).map(l => l.clicks);
-
-          const ctx = document.getElementById('clicksChart').getContext('2d');
-          if (chartInstance) chartInstance.destroy();
-          chartInstance = new Chart(ctx, {
-            type: 'bar',
-            data: {
-              labels: labels.length ? labels : ['Sem dados'],
-              datasets: [{
-                label: 'Cliques',
-                data: values.length ? values : [0],
-                backgroundColor: '#6366f1',
-                borderRadius: 6
-              }]
-            },
-            options: {
-              responsive: true,
-              maintainAspectRatio: false,
-              plugins: { legend: { display: false } },
-              scales: {
-                y: { beginAtZero: true, grid: { color: '#334155' }, ticks: { color: '#94a3b8' } },
-                x: { grid: { display: false }, ticks: { color: '#94a3b8' } }
-              }
-            }
+    <div class="card" style="margin-bottom:24px;"><h2 style="font-size:1rem;margin:0;color:#fff;">📈 Volume de Cliques</h2><div class="chart-container"><canvas id="clicksChart"></canvas></div></div>
+    <div class="card"><h2 style="font-size:1rem;margin:0 0 8px 0;color:#fff;">🏆 Top Ofertas</h2><div id="table-container">Carregando...</div></div>
+  </div>
+  <script>
+    let chartInstance = null;
+    function escapeHtml(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;'); }
+    async function loadDashboard() {
+      try {
+        const res = await fetch('/api/analytics');
+        const data = await res.json();
+        document.getElementById('total-clicks').innerText = data.totalClicks || 0;
+        document.getElementById('total-links').innerText = data.totalLinks || 0;
+        document.getElementById('est-conv').innerText = data.totalLinks > 0 ? ((data.totalClicks / data.totalLinks) * 100).toFixed(1) + '%' : '0%';
+        const labels = (data.topLinks || []).map(l => (l.title || '').substring(0, 18) + '...');
+        const values = (data.topLinks || []).map(l => l.clicks);
+        const ctx = document.getElementById('clicksChart').getContext('2d');
+        if (chartInstance) chartInstance.destroy();
+        chartInstance = new Chart(ctx, {
+          type: 'bar',
+          data: { labels: labels.length ? labels : ['Sem dados'], datasets: [{ label: 'Cliques', data: values.length ? values : [0], backgroundColor: '#6366f1', borderRadius: 6 }] },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        });
+        if (data.topLinks && data.topLinks.length > 0) {
+          let tHtml = '<table><thead><tr><th>Produto</th><th>Loja</th><th>Cliques</th></tr></thead><tbody>';
+          data.topLinks.forEach(l => {
+            tHtml += '<tr><td><b>' + escapeHtml(l.title) + '</b></td><td>' + escapeHtml(l.store || 'Varejo') + '</td><td>' + Number(l.clicks || 0) + '</td></tr>';
           });
-
-          // Tabela
-          if (data.topLinks && data.topLinks.length > 0) {
-            let tHtml = '<table><thead><tr><th>Produto</th><th>Loja</th><th>Cliques</th><th>Ação</th></tr></thead><tbody>';
-            data.topLinks.forEach(l => {
-              tHtml += '<tr><td><b>' + escapeHtml(l.title) + '</b></td><td>' + escapeHtml(l.store || 'Varejo') + '</td><td><span style="color:#10b981; font-weight:700;">' + Number(l.clicks || 0) + '</span></td><td><a href="' + encodeURI(l.shortUrl || '#') + '" target="_blank" rel="noopener noreferrer">Testar Link ↗</a></td></tr>';
-            });
-            tHtml += '</tbody></table>';
-            document.getElementById('table-container').innerHTML = tHtml;
-          } else {
-            document.getElementById('table-container').innerHTML = '<p style="color:#94a3b8; padding: 12px 0;">Nenhum clique registrado ainda. As métricas atualizarão assim que os membros clicarem nas ofertas!</p>';
-          }
-        } catch(e) {}
-      }
-
-      loadDashboard();
-      setInterval(loadDashboard, 15000);
-    </script>
-  </body>
-  </html>
-  `;
+          tHtml += '</tbody></table>';
+          document.getElementById('table-container').innerHTML = tHtml;
+        } else {
+          document.getElementById('table-container').innerHTML = '<p style="color:#94a3b8;padding:12px 0;">Nenhum clique registrado ainda.</p>';
+        }
+      } catch (_) {}
+    }
+    loadDashboard();
+    setInterval(loadDashboard, 15000);
+  </script>
+</body>
+</html>`;
   res.send(html);
 });
 
-// Health-check leve para o guardian.js (supervisor). Não expõe dados sensíveis.
+// Health-check leve para guardian.js / backup-server.js / Render (não expõe dados sensíveis)
 app.get('/api/health', (req, res) => {
   const now = Date.now();
   const lastDispatchAt = globalThis.__lastDispatchAt || 0;
@@ -530,32 +703,73 @@ app.get('/api/health', (req, res) => {
     lastDispatchAgoSec: lastDispatchAt ? Math.floor((now - lastDispatchAt) / 1000) : null,
     autopilot: !!isAutoPilotActive,
     nightMode: !!isNightQuietHours(),
-    queueLength: dealQueue.length,
-    rssMb: Math.round(process.memoryUsage().rss / 1048576)
+    queueLength: dispatchQueue.length,
+    hourlySentCount: dispatchQueue.getHourlySentCount(now),
+    rateLimited: dispatchQueue.getWaitUntilHourlySlotMs(now) > 0,
+    rssMb: Math.round(process.memoryUsage().rss / 1048576),
+    sessionLocked: globalSessionLock ? globalSessionLock.isOwner : false
   });
 });
 
+// Encerramento gracioso autenticado via IPC token do guardian.js (fundamental no Windows!)
+app.post('/api/internal/shutdown', (req, res) => {
+  const expected = process.env.GUARDIAN_IPC_TOKEN || '';
+  const provided = String(req.headers['x-guardian-token'] || '');
+  if (!expected || !provided) {
+    return res.status(401).json({ error: 'Token IPC ausente ou não configurado.' });
+  }
+  const bufA = Buffer.from(expected);
+  const bufB = Buffer.from(provided);
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return res.status(403).json({ error: 'Token IPC inválido.' });
+  }
+  res.json({ ok: true, shuttingDown: true, pid: process.pid });
+  setTimeout(() => {
+    gracefulShutdown('guardian_ipc', 0).catch(() => process.exit(0));
+  }, 150);
+});
+
+// Status público mínimo (sem expor logs internos, telefone do bot ou JIDs privados)
 app.get('/api/status', (req, res) => res.json({
-  connected:   isConnected,
-  botUser:     waSocket?.user || null,
-  groupName:   TARGET_GROUP,
-  groupJid,
-  targetJids:  getTargetJids(),
-  qrReady:     !!qrCodeDataUrl && !isConnected,
-  uptime:      Math.floor(process.uptime()),
-  logCount:    messageLog.length,
-  queueLength: dealQueue.length,
+  connected: isConnected,
+  groupName: TARGET_GROUP,
+  qrReady: !!qrCodeDataUrl && !isConnected,
+  uptime: Math.floor(process.uptime()),
+  logCount: messageLog.length,
+  queueLength: dispatchQueue.length,
+  hourlySentCount: dispatchQueue.getHourlySentCount(),
   activeAlerts: countTotalAlerts(),
-  hasTelegram: false,
-  analytics:   getAnalyticsSummary(),
-  nightMode:   isNightQuietHours(),
+  nightMode: isNightQuietHours(),
+  shopeeCatalogCount: getShopeeCatalogCount(),
+  isAutoPilotActive,
+  holidayTest: holidayTestState,
+  sessionLocked: globalSessionLock ? globalSessionLock.isOwner : false,
+  version: '3.0.0'
+}));
+
+// Status administrativo completo (protegido por X-API-Key)
+app.get('/api/admin-status', requireApiAuth, (req, res) => res.json({
+  connected: isConnected,
+  botUser: waSocket?.user ? { id: maskSensitiveData(waSocket.user.id || ''), name: waSocket.user.name || '' } : null,
+  groupName: TARGET_GROUP,
+  groupJid,
+  targetJids: getTargetJids(),
+  qrReady: !!qrCodeDataUrl && !isConnected,
+  uptime: Math.floor(process.uptime()),
+  logCount: messageLog.length,
+  queueLength: dispatchQueue.length,
+  hourlySentCount: dispatchQueue.getHourlySentCount(),
+  dedupEntries: defaultDedupStore.size,
+  activeAlerts: countTotalAlerts(),
+  analytics: getAnalyticsSummary(),
+  nightMode: isNightQuietHours(),
   hasInstagramWebhook: !!instagramWebhookUrl,
   shopeeCatalogCount: getShopeeCatalogCount(),
   isAutoPilotActive,
-  recentLogs: messageLog.slice(0, 15),
+  recentLogs: messageLog.slice(0, 20),
   holidayTest: holidayTestState,
   lastMessage: messageLog[0] || null,
-  version:     '2.2.0'
+  version: '3.0.0'
 }));
 
 app.get('/api/alerts', requireApiAuth, (req, res) => res.json(getAllAlerts()));
@@ -575,14 +789,14 @@ app.post('/api/crawler/run', requireApiAuth, async (req, res) => {
     const deals = await fetchCuratedDeals();
     let count = 0;
     for (const d of deals) {
-      dealQueue.push({
+      const r = dispatchQueue.enqueue({
         type: 'text',
-        caption: d.rawText,
-        canonicalIds: [],
+        text: d.rawText,
+        title: d.title,
         keyword: d.title,
-        textForDup: d.rawText
+        source: 'rss_crawler'
       });
-      count++;
+      if (r.accepted) count++;
     }
     logEntry('CRAWLER', `Crawler autônomo ativado: ${count} ofertas enfileiradas.`);
     res.json({ ok: true, count });
@@ -596,28 +810,28 @@ app.post('/api/garimpeiros/run', requireApiAuth, async (req, res) => {
     const deals = await fetchAllGarimpeirosDeals(4);
     let count = 0;
     for (const d of deals) {
-      dealQueue.push({
+      const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
-        caption: d.formattedText,
+        text: d.formattedText,
         canonicalIds: ['garimpo_' + d.id],
+        title: d.title,
         keyword: d.title,
-        textForDup: d.formattedText,
+        source: 'garimpeiros',
         force: true
       });
-      count++;
+      if (r.accepted) count++;
     }
-    logEntry('GARIMPO', `Garimpeiros Crawler ativado: ${count} ofertas de todas as categorias enfileiradas.`);
+    logEntry('GARIMPO', `Garimpeiros Crawler ativado: ${count} ofertas enfileiradas.`);
     res.json({ ok: true, count });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-
 app.get('/api/pechinchou/deals', requireApiAuth, async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit, 10) || 15;
+    const limit = clampBatchCount(req.query.limit || 15, 10);
     const deals = await fetchPechinchouDeals(limit);
     res.json({ ok: true, count: deals.length, deals });
   } catch (err) {
@@ -625,78 +839,40 @@ app.get('/api/pechinchou/deals', requireApiAuth, async (req, res) => {
   }
 });
 
-
-
-// Endpoint público para disparo imediato e forçado de oferta no grupo VIP
+// Disparo manual sob demanda (enfileira com prioridade máxima e respeita validação + dedup)
 app.get('/api/post-now', requireApiAuth, async (req, res) => {
   try {
-    if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') {
-      return res.status(503).json({ error: 'WhatsApp conectando, aguarde 5 segundos e tente novamente...' });
+    if (!isConnected || !waSocket) {
+      return res.status(503).json({ error: 'WhatsApp conectando, aguarde alguns segundos...' });
     }
-    const targetJids = getTargetJids();
-    if (targetJids.length === 0) {
+    if (getTargetJids().length === 0) {
       return res.status(400).json({ error: 'Nenhum grupo VIP configurado.' });
     }
+    const deal = await pickNextMultiCatalogCandidate() || await getNextHolidayGiftDeal();
+    if (!deal) return res.status(500).json({ error: 'Nenhuma oferta disponível no momento.' });
 
-    // 1. Pega da fila de ofertas ou da rotação multi-lojas
-    let dealToSend = null;
-    if (dealQueue.length > 0) {
-      dealToSend = dealQueue.shift();
-    } else {
-      dealToSend = await getNextBrandDeal() || await getNextHolidayGiftDeal();
-    }
+    const r = dispatchQueue.enqueue({
+      type: deal.imageUrl ? 'image' : 'text',
+      imageUrl: deal.imageUrl,
+      text: deal.text || deal.formattedText || deal.caption,
+      title: deal.title,
+      store: deal.store,
+      url: deal.url || deal.affiliateUrl,
+      canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
+      keyword: deal.title,
+      source: 'POST_NOW',
+      force: true,
+      _rotationMeta: deal._rotationMeta || null
+    }, { priority: true, bypassLimit: true });
 
-    if (!dealToSend) {
-      return res.status(500).json({ error: 'Nenhuma oferta disponível para envio.' });
-    }
-
-    const caption = dealToSend.formattedText || dealToSend.text || dealToSend.caption || dealToSend.title;
-    const targetJid = targetJids[0];
-
-    let imgBuf = null;
-    if (dealToSend.buffer) {
-      imgBuf = dealToSend.buffer;
-    } else if (dealToSend.imageUrl) {
-      try {
-        imgBuf = await prepareWhatsAppImage(dealToSend.imageUrl);
-      } catch (e) {}
-    }
-
-    let sentMsg = null;
-    if (imgBuf && imgBuf.length > 3000) {
-      try {
-        sentMsg = await waSocket.sendMessage(targetJid, {
-          image: imgBuf,
-          mimetype: 'image/jpeg',
-          caption: caption
-        });
-      } catch (imgErr) {
-        logEntry('WARN', 'Falha ao enviar foto no post-now, enviando texto: ' + imgErr.message);
-        sentMsg = await waSocket.sendMessage(targetJid, { text: caption });
-      }
-    } else {
-      sentMsg = await waSocket.sendMessage(targetJid, { text: caption });
-    }
-
-    lastDealSentAt = Date.now();
-    logEntry('POST_NOW', `✅ Oferta disparada com sucesso no grupo ${targetJid}: ${dealToSend.title || 'Oferta'}`);
-
-
-    return res.json({
-      ok: true,
-      message: 'Oferta enviada com sucesso ao grupo VIP!',
-      title: dealToSend.title,
-      store: dealToSend.store,
-      url: dealToSend.affiliateUrl || dealToSend.url
-    });
+    res.json({ ok: r.accepted, queued: true, position: r.position, title: deal.title, store: deal.store, url: deal.url });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    res.status(500).json({ error: err.message });
   }
 });
 
 app.get('/api/pechinchou/sync', requireApiAuth, async (req, res) => {
   try {
-    const force = req.query?.force === 'true' || req.query?.force === '1';
     const count = await autoUpdatePechinchouDeals({ force: true });
     res.json({ ok: true, message: `Varredura executada. ${count} novas ofertas enfileiradas.`, newCount: count, totalSeen: seenPechinchouIds.size });
   } catch (err) {
@@ -706,22 +882,23 @@ app.get('/api/pechinchou/sync', requireApiAuth, async (req, res) => {
 
 app.get('/api/pechinchou/trigger', requireApiAuth, async (req, res) => {
   try {
-    const limit = parseInt(req.query?.limit, 10) || 1;
+    const limit = clampBatchCount(req.query?.limit || 1, 1);
     const deals = await fetchAffiliatedStoresDeals(limit);
     let count = 0;
     for (const d of deals) {
-      dealQueue.push({
+      const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
-        caption: d.formattedText,
-        canonicalIds: [d.canonicalId],
+        text: d.formattedText,
+        canonicalIds: d.canonicalId ? [d.canonicalId] : [],
+        title: d.title,
         keyword: d.title,
-        textForDup: d.formattedText
+        source: 'pechinchou_trigger',
+        force: true
       });
-      count++;
+      if (r.accepted) count++;
     }
-    triggerDealQueueWorker();
-    logEntry('PECHINCHOU', `Disparo Multi-Lojas ativado: ${count} ofertas enfileiradas na fila anti-flood.`);
+    logEntry('PECHINCHOU', `Disparo Multi-Lojas ativado: ${count} ofertas enfileiradas na fila anti-ban.`);
     res.json({ ok: true, count, deals });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -730,21 +907,22 @@ app.get('/api/pechinchou/trigger', requireApiAuth, async (req, res) => {
 
 app.post('/api/pechinchou/run', requireApiAuth, async (req, res) => {
   try {
-    const limit = parseInt(req.body?.limit || req.query?.limit, 10) || 5;
+    const limit = clampBatchCount(req.body?.limit || req.query?.limit || 5, 5);
     const deals = await fetchPechinchouDeals(limit);
     let count = 0;
     for (const d of deals) {
-      dealQueue.push({
+      const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
-        caption: d.formattedText,
-        canonicalIds: [d.canonicalId],
+        text: d.formattedText,
+        canonicalIds: d.canonicalId ? [d.canonicalId] : [],
+        title: d.title,
         keyword: d.title,
-        textForDup: d.formattedText
+        source: 'pechinchou_run'
       });
-      count++;
+      if (r.accepted) count++;
     }
-    logEntry('PECHINCHOU', `Radar Pechinchou ativado: ${count} ofertas enfileiradas para disparo.`);
+    logEntry('PECHINCHOU', `Radar Pechinchou ativado: ${count} ofertas enfileiradas.`);
     res.json({ ok: true, count, deals });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -752,8 +930,8 @@ app.post('/api/pechinchou/run', requireApiAuth, async (req, res) => {
 });
 
 app.get('/api/qr', requireApiAuth, (req, res) => {
-  if (isConnected)      return res.json({ status: 'connected', qr: null });
-  if (!qrCodeDataUrl)   return res.json({ status: 'waiting',   qr: null });
+  if (isConnected)    return res.json({ status: 'connected', qr: null });
+  if (!qrCodeDataUrl) return res.json({ status: 'waiting',   qr: null });
   res.json({ status: 'qr_ready', qr: qrCodeDataUrl });
 });
 
@@ -761,24 +939,24 @@ app.get('/qr', requireApiAuth, (req, res) => {
   if (qrCodeDataUrl) {
     const base64Data = qrCodeDataUrl.replace(/^data:image\/png;base64,/, '');
     const img = Buffer.from(base64Data, 'base64');
-    res.writeHead(200, {
-      'Content-Type': 'image/png',
-      'Content-Length': img.length
-    });
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': img.length });
     return res.end(img);
   }
   if (isConnected) {
-    return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PreçoSmart</title><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}.card{background:#1e293b;padding:2rem;border-radius:1rem;border:1px solid #334155;max-width:400px}h2{color:#22c55e;margin-top:0}a{display:inline-block;margin-top:1rem;color:#38bdf8;text-decoration:none;border:1px solid #38bdf8;padding:.5rem 1rem;border-radius:.5rem}</style></head><body><div class="card"><h2>✅ WhatsApp Conectado!</h2><p>O robô já está autenticado e ativo enviando ofertas.</p><a href="/">Acessar Painel</a></div></body></html>`);
+    return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PreçoSmart</title><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}.card{background:#1e293b;padding:2rem;border-radius:1rem;border:1px solid #334155;max-width:400px}h2{color:#22c55e;margin-top:0}a{display:inline-block;margin-top:1rem;color:#38bdf8;text-decoration:none;border:1px solid #38bdf8;padding:.5rem 1rem;border-radius:.5rem}</style></head><body><div class="card"><h2>✅ WhatsApp Conectado!</h2><p>O robô já está autenticado e ativo.</p><a href="/">Acessar Painel</a></div></body></html>`);
   }
   res.status(503).send('QR Code ainda não disponível. Recarregue em instantes.');
 });
 
 app.get('/api/logs', requireApiAuth, (req, res) => {
-  const sanitized = messageLog.map(l => ({
-    ...l,
-    text: maskSensitiveData(l.text)
-  }));
-  res.json(sanitized);
+  res.json(messageLog.map((l) => ({ ...l, text: maskSensitiveData(l.text) })));
+});
+
+app.get('/api/recent-logs', requireApiAuth, (req, res) => {
+  res.json({
+    totalLogs: messageLog.length,
+    logs: messageLog.slice(0, 40).map((l) => ({ ...l, text: maskSensitiveData(l.text) }))
+  });
 });
 
 app.post('/api/send-magalu', requireApiAuth, async (req, res) => {
@@ -786,13 +964,10 @@ app.post('/api/send-magalu', requireApiAuth, async (req, res) => {
   try {
     const product = getNextMagaluProduct();
     if (!product) return res.status(404).json({ error: 'Nenhum produto do Magazine Luiza encontrado' });
-
-    registerSentDeal(['mag_' + product.id], product.title, product.title);
-
     const caption = buildOfferMessage(product);
-    await sendProductMessage(product, caption);
-    logEntry('MANUAL', `Oferta Magalu enviada: ${product.title}`);
-    res.json({ ok: true, product: product.title, store: 'Magazine Luiza' });
+    enqueueProductOffer(product, caption, { source: 'MANUAL_MAGALU', force: true, priority: true, bypassLimit: true });
+    logEntry('MANUAL', `Oferta Magalu enfileirada: ${product.title}`);
+    res.json({ ok: true, queued: true, product: product.title, store: 'Magazine Luiza' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -801,33 +976,37 @@ app.post('/api/send-magalu', requireApiAuth, async (req, res) => {
 app.post('/api/send-boticario', requireApiAuth, async (req, res) => {
   if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
   try {
-    const boticarioProducts = PRODUCTS.filter(p => 
-      p.quotes.some(q => q.store === 'O Boticário' || q.store === 'Boticário' || q.store === 'Eudora')
+    const boticarioProducts = PRODUCTS.filter((p) =>
+      p.quotes.some((q) => q.store === 'O Boticário' || q.store === 'Boticário' || q.store === 'Eudora')
     );
     if (boticarioProducts.length === 0) return res.status(404).json({ error: 'Nenhum produto do Grupo Boticário encontrado' });
-
     const product = boticarioProducts[Math.floor(Math.random() * boticarioProducts.length)];
-    registerSentDeal(['bot_' + product.id], product.title, product.title);
-
     const caption = buildOfferMessage(product);
-    await sendProductMessage(product, caption);
-    logEntry('MANUAL', `Oferta Grupo Boticário enviada com foto oficial: ${product.title}`);
-    res.json({ ok: true, product: product.title, store: 'O Boticário' });
+    enqueueProductOffer(product, caption, { source: 'MANUAL_BOTICARIO', force: true, priority: true, bypassLimit: true });
+    logEntry('MANUAL', `Oferta Grupo Boticário enfileirada: ${product.title}`);
+    res.json({ ok: true, queued: true, product: product.title, store: 'O Boticário' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
+// /api/pause PRESERVA a fila (nunca descarta ofertas pendentes!)
 app.all(['/api/pause'], requireApiAuth, async (req, res) => {
   isAutoPilotActive = false;
-  dealQueue.length = 0;
   try {
     const st = await rotationState.load();
     st.isAutoPilotActive = false;
     await rotationState.save();
-  } catch (e) {}
-  logEntry('API', 'Piloto automático PAUSADO via API / App');
-  res.json({ ok: true, isAutoPilotActive: false, message: 'Envio automático pausado e fila limpa.' });
+  } catch (e) {
+    logEntry('WARN', `Erro ao persistir pausa: ${e.message}`);
+  }
+  logEntry('API', `Piloto automático PAUSADO via API (Fila preservada: ${dispatchQueue.length} item(ns))`);
+  res.json({
+    ok: true,
+    isAutoPilotActive: false,
+    queueLength: dispatchQueue.length,
+    message: `Envio automático pausado. ${dispatchQueue.length} oferta(s) preservada(s) na fila.`
+  });
 });
 
 app.all(['/api/resume'], requireApiAuth, async (req, res) => {
@@ -836,13 +1015,21 @@ app.all(['/api/resume'], requireApiAuth, async (req, res) => {
     const st = await rotationState.load();
     st.isAutoPilotActive = true;
     await rotationState.save();
-  } catch (e) {}
-  logEntry('API', 'Piloto automático RETOMADO via API / App');
-  res.json({ ok: true, isAutoPilotActive: true, message: 'Envio automático retomado com sucesso.' });
+  } catch (e) {
+    logEntry('WARN', `Erro ao persistir retomada: ${e.message}`);
+  }
+  dispatchQueue.trigger();
+  logEntry('API', `Piloto automático RETOMADO via API (Fila: ${dispatchQueue.length})`);
+  res.json({
+    ok: true,
+    isAutoPilotActive: true,
+    queueLength: dispatchQueue.length,
+    message: 'Envio automático retomado com sucesso.'
+  });
 });
 
 app.get('/api/autopilot-status', requireApiAuth, (req, res) => {
-  res.json({ ok: true, isAutoPilotActive });
+  res.json({ ok: true, isAutoPilotActive, queueLength: dispatchQueue.length });
 });
 
 app.post('/api/send-now', requireApiAuth, async (req, res) => {
@@ -850,9 +1037,9 @@ app.post('/api/send-now', requireApiAuth, async (req, res) => {
   try {
     const product = getRandomProduct();
     const caption = buildOfferMessage(product);
-    await sendProductMessage(product, caption);
-    logEntry('MANUAL', `Oferta manual enviada: ${product.title}`);
-    res.json({ ok: true, product: product.title });
+    enqueueProductOffer(product, caption, { source: 'MANUAL_NOW', force: true, priority: true, bypassLimit: true });
+    logEntry('MANUAL', `Oferta manual enfileirada: ${product.title}`);
+    res.json({ ok: true, queued: true, product: product.title });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -874,19 +1061,22 @@ app.post('/api/send-tiktok', requireApiAuth, async (req, res) => {
   try {
     const showcaseUrl = process.env.TIKTOK_SHOWCASE_URL || 'https://vt.tiktok.com/ZS9f1p5GPeP6Q-SyLby/';
     const message = buildTikTokShowcaseMessage(showcaseUrl);
-    const targetJids = getTargetJids();
-    for (const jid of targetJids) {
-      if (!jid.endsWith('@g.us')) continue;
-      await waSocket.sendMessage(jid, { text: message });
-    }
-    logEntry('TIKTOK', '🎵 Vitrine oficial TikTok Shop divulgada no grupo VIP!');
-    res.json({ ok: true, url: showcaseUrl });
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: message,
+      title: 'Vitrine Oficial TikTok Shop',
+      source: 'TIKTOK_SHOWCASE',
+      force: true,
+      skipDedup: true
+    }, { priority: true, bypassLimit: true });
+    logEntry('TIKTOK', '🎵 Vitrine oficial TikTok Shop enfileirada!');
+    res.json({ ok: true, queued: true, url: showcaseUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// TikTok Shop - Produtos Individuais
+// TikTok Shop - CRUD de Produtos Individuais
 app.get('/api/tiktok/products', requireApiAuth, (req, res) => {
   try {
     const products = getAllTikTokProducts();
@@ -898,7 +1088,7 @@ app.get('/api/tiktok/products', requireApiAuth, (req, res) => {
 
 app.post('/api/tiktok/products', requireApiAuth, (req, res) => {
   try {
-    const { title, price, oldPrice, coupon, affiliateUrl, imageUrl } = req.body;
+    const { title, price, oldPrice, coupon, affiliateUrl, imageUrl } = req.body || {};
     if (!title || !affiliateUrl) {
       return res.status(400).json({ error: 'Título e Link de Afiliado são obrigatórios' });
     }
@@ -912,10 +1102,9 @@ app.post('/api/tiktok/products', requireApiAuth, (req, res) => {
 
 app.delete('/api/tiktok/products/:id', requireApiAuth, (req, res) => {
   try {
-    const { id } = req.params;
-    const removed = removeTikTokProduct(id);
+    const removed = removeTikTokProduct(req.params.id);
     if (!removed) return res.status(404).json({ error: 'Produto não encontrado' });
-    logEntry('TIKTOK', `🗑️ Produto TikTok removido: ${id}`);
+    logEntry('TIKTOK', `🗑️ Produto TikTok removido: ${req.params.id}`);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -926,35 +1115,26 @@ app.post('/api/send-tiktok-product', requireApiAuth, async (req, res) => {
   if (!isConnected || !waSocket) return res.status(503).json({ error: 'Bot não conectado' });
   try {
     const { productId } = req.body || {};
-    let product;
-    if (productId) {
-      const all = getAllTikTokProducts();
-      product = all.find((p) => p.id === productId);
-    } else {
-      product = getNextTikTokProduct();
-    }
-    if (!product) return res.status(404).json({ error: 'Nenhum produto TikTok disponível para disparo' });
+    const product = productId
+      ? getAllTikTokProducts().find((p) => p.id === productId)
+      : getNextTikTokProduct();
+    if (!product) return res.status(404).json({ error: 'Nenhum produto TikTok disponível' });
 
     const message = buildTikTokProductMessage(product);
-    const targetJids = getTargetJids();
-    for (const jid of targetJids) {
-      if (!jid.endsWith('@g.us')) continue;
-      if (product.imageUrl) {
-        try {
-          await waSocket.sendMessage(jid, {
-            image: { url: product.imageUrl },
-            caption: message,
-            mimetype: 'image/jpeg'
-          });
-        } catch {
-          await waSocket.sendMessage(jid, { text: message });
-        }
-      } else {
-        await waSocket.sendMessage(jid, { text: message });
-      }
-    }
-    logEntry('TIKTOK', `🔥 Produto individual TikTok disparado no VIP: ${product.title}`);
-    res.json({ ok: true, product });
+    dispatchQueue.enqueue({
+      type: product.imageUrl ? 'image' : 'text',
+      imageUrl: product.imageUrl || null,
+      text: message,
+      title: product.title,
+      store: 'TikTok Shop Oficial',
+      canonicalIds: [product.id],
+      keyword: product.title,
+      source: 'TIKTOK_PRODUCT',
+      force: true
+    }, { priority: true, bypassLimit: true });
+
+    logEntry('TIKTOK', `🔥 Produto individual TikTok enfileirado: ${product.title}`);
+    res.json({ ok: true, queued: true, product });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -964,10 +1144,11 @@ app.post('/api/send-flash', requireApiAuth, async (req, res) => {
   if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado' });
   try {
     const [top] = getTopDeals(1);
+    if (!top) return res.status(404).json({ error: 'Sem ofertas em destaque no catálogo' });
     const caption = buildFlashSaleMessage(top);
-    await sendProductMessage(top, caption);
-    logEntry('FLASH', `Flash sale enviado: ${top.title}`);
-    res.json({ ok: true, product: top.title });
+    enqueueProductOffer(top, caption, { source: 'MANUAL_FLASH', force: true, priority: true, bypassLimit: true });
+    logEntry('FLASH', `Flash sale enfileirado: ${top.title}`);
+    res.json({ ok: true, queued: true, product: top.title });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -975,187 +1156,142 @@ app.post('/api/send-flash', requireApiAuth, async (req, res) => {
 
 app.post('/api/send-custom', requireApiAuth, async (req, res) => {
   if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
-  const { text, imageUrl, url } = req.body;
+  const { text, imageUrl, url } = req.body || {};
   let fullText = text || '';
   if (url && !fullText.includes(url)) {
-    fullText = fullText 
+    fullText = fullText
       ? `${fullText}\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${url}\n\n🛡️ _Compra 100% segura e garantida._`
       : `🔥 *OFERTA RECOMENDADA PREÇOSMART* 🔥\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${url}\n\n⚡ _Aproveite enquanto durar o estoque!_`;
   }
-  try {
-    const targetJids = getTargetJids();
-    for (const jid of targetJids) {
-      if (!jid.endsWith('@g.us')) continue;
-      if (imageUrl) {
-        await waSocket.sendMessage(jid, {
-          image: { url: imageUrl },
-          caption: fullText,
-          mimetype: 'image/jpeg'
-        });
-      } else {
-        await waSocket.sendMessage(jid, { text: fullText });
-      }
-    }
-    logEntry('MANUAL', 'Oferta personalizada enviada com sucesso para o grupo');
-    res.json({ ok: true, message: 'Oferta personalizada enviada com sucesso!' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  if (!fullText.trim()) return res.status(400).json({ error: 'Texto ou URL obrigatório.' });
+
+  dispatchQueue.enqueue({
+    type: imageUrl ? 'image' : 'text',
+    imageUrl: imageUrl || null,
+    text: fullText,
+    title: 'Oferta Personalizada',
+    source: 'MANUAL_CUSTOM',
+    force: true,
+    skipDedup: true
+  }, { priority: true, bypassLimit: true });
+
+  logEntry('MANUAL', 'Oferta personalizada enfileirada com sucesso');
+  res.json({ ok: true, queued: true, message: 'Oferta personalizada enfileirada para envio seguro!' });
 });
 
-// ── Rotação Automática Contínua Multi-Catálogo (Todos os Produtos & Lojas a cada 3 min) ─────
+// ── Rotação Multi-Catálogo (Sempre via DispatchQueue Anti-Ban) ───────────────
+async function pickNextMultiCatalogCandidate() {
+  const turns = loadSchedulesConfig().rotation?.catalogTurns || ['tiktok', 'nike', 'shopee', 'awin', 'magalu'];
+  const idx = ((global.__masterRotTurn = (global.__masterRotTurn || 0) + 1) % turns.length);
+  const slot = turns[idx];
+
+  if (slot === 'tiktok') {
+    try {
+      const tt = getNextTikTokProduct();
+      if (tt) {
+        return {
+          id: tt.id,
+          store: 'TikTok Shop Oficial',
+          title: tt.title,
+          text: buildTikTokProductMessage(tt),
+          imageUrl: tt.imageUrl,
+          url: tt.affiliateUrl
+        };
+      }
+    } catch (_) {}
+  }
+
+  if (slot === 'nike') {
+    try {
+      const nike = await getSpecificNikeDeal();
+      if (nike) return nike;
+    } catch (_) {}
+  }
+
+  if (slot === 'shopee') {
+    try {
+      const shopee = await getSpecificShopeeDeal();
+      if (shopee) return shopee;
+    } catch (_) {}
+  }
+
+  if (slot === 'awin') {
+    try {
+      const awin = await getNextAwinDeal();
+      if (awin) return awin;
+    } catch (_) {}
+  }
+
+  if (slot === 'magalu') {
+    try {
+      const mag = getNextMagaluProduct();
+      if (mag && mag.quotes && mag.quotes.length > 0) {
+        const quote = mag.quotes.find((q) => q.store === 'Magazine Luiza') || mag.quotes[0];
+        return {
+          id: mag.id,
+          store: quote.store,
+          title: mag.title,
+          text: buildOfferMessage(mag, quote),
+          imageUrl: mag.imageUrl || null,
+          url: quote.link || quote.url || null
+        };
+      }
+    } catch (_) {}
+  }
+
+  return (await getNextAwinDeal()) || (await getSpecificShopeeDeal()) || (await getSpecificNikeDeal());
+}
+
 async function dispatchNextAwinRotation(options = {}) {
-  const force = options.force || false;
-  if (!force && (!isAutoPilotActive || isNightQuietHours())) {
+  const force = Boolean(options.force);
+  if (!force && (!isAutoPilotActive || isNightQuietHours())) return null;
+  if (!isConnected || !waSocket) return null;
+
+  // Em ticks automáticos, evita inflar a fila se já há ofertas aguardando o jitter anti-ban
+  if (!force && dispatchQueue.length >= 2) {
     return null;
   }
-  if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') {
-    return null;
-  }
+
   try {
     let deal = null;
-    let imgBuf = null;
-    let hdImageUrl = null;
-
-    // Rotação Global Unificada de Todos os Catálogos: TikTok, Nike, Shopee, Awin Marcas e Magalu
-    async function pickNextMultiCatalogCandidate() {
-      const turn = ((global.__masterRotTurn = (global.__masterRotTurn || 0) + 1) % 5);
-      
-      // Turno 0: TikTok Shop (Produtos Individuais Verificados)
-      if (turn === 0) {
-        try {
-          const tt = getNextTikTokProduct();
-          if (tt) {
-            return {
-              id: tt.id,
-              store: 'TikTok Shop Oficial',
-              title: tt.title,
-              text: buildTikTokProductMessage(tt),
-              imageUrl: tt.imageUrl,
-              url: tt.affiliateUrl
-            };
-          }
-        } catch (e) {}
-      }
-      
-      // Turno 1: Nike Brasil Oficial (Lançamentos, Tênis, Dri-FIT, Acessórios)
-      if (turn === 1) {
-        try {
-          const nike = await getSpecificNikeDeal();
-          if (nike) return nike;
-        } catch (e) {}
-      }
-      
-      // Turno 2: Shopee Oficial (Mega Catálogo de Eletrônicos, Casa e Moda)
-      if (turn === 2) {
-        try {
-          const shopee = await getSpecificShopeeDeal();
-          if (shopee) return shopee;
-        } catch (e) {}
-      }
-      
-      // Turno 3: Grandes Marcas Awin (Lego, Stanley, Decathlon, Lacoste, Venancio, Olympikus, KaBuM, etc.)
-      if (turn === 3) {
-        try {
-          const awin = await getNextAwinDeal();
-          if (awin) return awin;
-        } catch (e) {}
-      }
-      
-      // Turno 4: Magazine Luiza / Curadoria
-      if (turn === 4) {
-        try {
-          const mag = getNextMagaluProduct();
-          if (mag && mag.quotes && mag.quotes.length > 0) {
-            const quote = mag.quotes.find(q => q.store === 'Magazine Luiza') || mag.quotes[0];
-            return {
-              id: mag.id,
-              store: quote.store,
-              title: mag.title,
-              text: buildOfferMessage(mag, quote),
-              imageUrl: mag.imageUrl || null,
-              url: quote.link || null
-            };
-          }
-        } catch (e) {}
-      }
-
-      // Fallback garantido entre Awin, Shopee e Nike
-      return (await getNextAwinDeal()) || (await getSpecificShopeeDeal()) || (await getSpecificNikeDeal());
-    }
-
-    // Tenta até 5 ofertas consecutivas até encontrar uma com foto HD 100% baixada com sucesso
     for (let attempt = 0; attempt < 5; attempt++) {
       const candidate = await pickNextMultiCatalogCandidate();
-      if (!candidate) continue;
+      if (!candidate || !candidate.text) continue;
 
-      if (candidate.imageUrl) {
-        const candidateHdUrl = upgradeToHdImage(candidate.imageUrl);
-        if (candidateHdUrl) {
-          try {
-            const buf = await prepareWhatsAppImage(candidateHdUrl);
-            if (buf && buf.length >= 3000) {
-              deal = candidate;
-              imgBuf = buf;
-              hdImageUrl = candidateHdUrl;
-              break;
-            }
-          } catch (err) {
-            logEntry('WARN', `Falha ao preparar imagem para ${candidate.title}: ${err.message}`);
-          }
-        }
+      const rawUrl = candidate.rawUrl || candidate.url || '';
+      const cid = rawUrl ? extractCanonicalId(rawUrl) : null;
+      const canonicalIds = [candidate.id, cid].filter(Boolean);
+      if (!force && defaultDedupStore.isDuplicate({ canonicalIds, keyword: candidate.title, rawText: candidate.text })) {
+        continue;
       }
 
-      // Se não tem imagem ou falhou após 3 tentativas, aceita o candidato para enviar com texto formatado
-      if (!deal && attempt >= 3 && candidate.text) {
-        deal = candidate;
-        imgBuf = null;
-        break;
-      }
+      deal = candidate;
+      break;
     }
 
     if (!deal) {
-      logEntry('WARN', '[Piloto Automático] Envio abortado: nenhuma oferta válida encontrada após 5 tentativas.');
+      logEntry('WARN', '[Piloto Automático] Nenhuma oferta nova disponível nesta rodada.');
       return null;
     }
 
-    logEntry('ROTATION', `[Piloto Automático 3min] Disparando oferta oficial: ${deal.store} — ${deal.title}`);
+    const rawUrl = deal.rawUrl || deal.url || '';
+    const cid = rawUrl ? extractCanonicalId(rawUrl) : null;
+    const enqueued = dispatchQueue.enqueue({
+      type: deal.imageUrl ? 'image' : 'text',
+      imageUrl: deal.imageUrl || null,
+      text: deal.text,
+      title: deal.title,
+      store: deal.store,
+      url: deal.url,
+      canonicalIds: [deal.id, cid].filter(Boolean),
+      keyword: deal.title,
+      source: force ? 'ROTATION_MANUAL' : 'ROTATION_AUTO',
+      force,
+      _rotationMeta: deal._rotationMeta || null
+    }, { priority: force, bypassLimit: force });
 
-    // 1. WhatsApp (EXCLUSIVAMENTE GRUPOS @g.us COM FOTO OFICIAL OU TEXTO PERSUASIVO)
-    const jids = getTargetJids();
-    if (isConnected && waSocket && jids.length > 0) {
-      for (const jid of jids) {
-        if (!jid.endsWith('@g.us')) continue; // NUNCA envia no privado
-
-        try {
-          if (imgBuf) {
-            const resMsg = await waSocket.sendMessage(jid, {
-              image: imgBuf,
-              mimetype: 'image/jpeg',
-              caption: deal.text
-            });
-            if (resMsg?.key?.id && resMsg?.message) messageStore.set(resMsg.key.id, resMsg);
-            logEntry('AWIN_WA', `Foto HD oficial enviada para ${jid}, id: ${resMsg?.key?.id || 'ok'}`);
-          } else {
-            const textMsg = await waSocket.sendMessage(jid, { text: deal.text });
-            if (textMsg?.key?.id && textMsg?.message) messageStore.set(textMsg.key.id, textMsg);
-            logEntry('AWIN_WA', `Oferta oficial enviada via texto para ${jid}`);
-          }
-        } catch (imgErr) {
-          logEntry('WARN', `Falha ao enviar mensagem no grupo (${jid}), tentando texto: ${imgErr.message}`);
-          try {
-            const textMsg = await waSocket.sendMessage(jid, { text: deal.text });
-            if (textMsg?.key?.id && textMsg?.message) messageStore.set(textMsg.key.id, textMsg);
-            logEntry('AWIN_WA', `Oferta enviada via fallback de texto para ${jid}`);
-          } catch (tErr) {
-            logEntry('ERROR', `Falha ao enviar fallback de texto (${jid}): ${tErr.message}`);
-          }
-        }
-      }
-    }
-
-
-    logEntry('ROTATION', `✅ Oferta Multi-Catálogo enviada com sucesso (${deal.store})`);
+    if (!enqueued.accepted) return null;
+    logEntry('ROTATION', `[Piloto Automático] Oferta enfileirada (${deal.store}): ${deal.title}`);
     return deal;
   } catch (err) {
     logEntry('ERROR', `Erro na rotação Multi-Catálogo: ${err.message}`);
@@ -1163,25 +1299,19 @@ async function dispatchNextAwinRotation(options = {}) {
   }
 }
 
-// ── Rotação Automática Contínua no Piloto Automático ─────────────────────────
-// Por padrão roda a cada 12 minutos durante o dia (configurável via AWIN_INTERVAL_MINUTES)
-const AWIN_INTERVAL_MINUTES = parseInt(process.env.AWIN_INTERVAL_MINUTES || '3', 10);
-const AWIN_INTERVAL_MS = AWIN_INTERVAL_MINUTES * 60 * 1000;
-setInterval(dispatchNextAwinRotation, AWIN_INTERVAL_MS);
-
-// ── Motor Autônomo: Atualização Automática Pechinchou Multi-Lojas ────────────
-const PECHINCHOU_INTERVAL_MINUTES = parseInt(process.env.PECHINCHOU_INTERVAL_MINUTES || '3', 10);
-const PECHINCHOU_INTERVAL_MS = PECHINCHOU_INTERVAL_MINUTES * 60 * 1000;
+// ── Motor Autônomo: Pechinchou Multi-Lojas (Anti-Sobreposição) ───────────────
 const pechinchouStateStore = createStore('pechinchouHistory');
 let seenPechinchouIds = new Set(pechinchouStateStore.getLocalSync()?.seenIds || []);
 
 async function autoUpdatePechinchouDeals(options = {}) {
-  const force = options.force || false;
+  const force = Boolean(options.force);
   if (!force && (!isAutoPilotActive || isNightQuietHours())) return 0;
   if (!isConnected || !waSocket) return 0;
+  if (pechinchouInFlight) return 0;
 
+  pechinchouInFlight = true;
   try {
-    logEntry('PECHINCHOU_AUTO', '🔍 Varredura automática Pechinchou: buscando novas ofertas nas lojas parceiras...');
+    logEntry('PECHINCHOU_AUTO', '🔍 Varredura Pechinchou: buscando ofertas nas lojas parceiras...');
     const deals = await fetchAffiliatedStoresDeals(1);
     let newCount = 0;
 
@@ -1196,488 +1326,254 @@ async function autoUpdatePechinchouDeals(options = {}) {
         seenPechinchouIds = new Set(arr.slice(arr.length - 300));
       }
 
-      dealQueue.push({
+      const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
-        caption: d.formattedText,
-        canonicalIds: [d.canonicalId],
+        text: d.formattedText,
+        canonicalIds: d.canonicalId ? [d.canonicalId] : [],
+        title: d.title,
         keyword: d.title,
-        textForDup: d.formattedText,
         source: 'pechinchou',
-        force: force
+        force
       });
-      newCount++;
+      if (r.accepted) newCount++;
     }
 
     if (newCount > 0) {
       pechinchouStateStore.set('seenIds', Array.from(seenPechinchouIds)).catch(() => {});
-      logEntry('PECHINCHOU_AUTO', `✅ ${newCount} novas ofertas do Pechinchou adicionadas à fila anti-flood.`);
-      triggerDealQueueWorker();
+      logEntry('PECHINCHOU_AUTO', `✅ ${newCount} nova(s) oferta(s) Pechinchou enfileirada(s).`);
     } else {
-      logEntry('PECHINCHOU_AUTO', 'Varredura concluída: todas as ofertas do Pechinchou já foram postadas.');
+      logEntry('PECHINCHOU_AUTO', 'Varredura concluída: nenhuma oferta nova no momento.');
     }
     return newCount;
   } catch (err) {
     logEntry('WARN', 'Erro no auto-update Pechinchou: ' + err.message);
     return 0;
+  } finally {
+    pechinchouInFlight = false;
   }
 }
 
-setInterval(autoUpdatePechinchouDeals, PECHINCHOU_INTERVAL_MS);
+// ── Loops Recursivos Anti-Sobreposição (iniciados SOMENTE após SessionLock!) ─
+function startBackgroundLoops() {
+  const schedules = loadSchedulesConfig();
+  const rotMin = Number(process.env.AWIN_INTERVAL_MINUTES) || schedules.intervals.rotationMinutes || 3;
+  const pechMin = Number(process.env.PECHINCHOU_INTERVAL_MINUTES) || schedules.intervals.pechinchouMinutes || 5;
+  const awinSyncHrs = schedules.intervals.awinApiSyncHours || 6;
 
-// Disparo inicial desativado: respeita horário de silêncio e evita flood ao iniciar o servidor
+  // 1. Loop de Rotação Multi-Catálogo
+  const scheduleRotation = () => {
+    if (isShuttingDown) return;
+    rotationLoopTimer = setTimeout(async () => {
+      if (!rotationInFlight && !isShuttingDown) {
+        rotationInFlight = true;
+        try { await dispatchNextAwinRotation({ force: false }); } catch (_) {}
+        rotationInFlight = false;
+      }
+      scheduleRotation();
+    }, rotMin * 60 * 1000);
+    if (typeof rotationLoopTimer.unref === 'function') rotationLoopTimer.unref();
+  };
+  scheduleRotation();
 
-app.post('/api/send-awin', requireApiAuth, async (req, res) => {
-  try {
-    const deal = await dispatchNextAwinRotation({ force: true });
-    if (!deal) return res.status(500).json({ error: 'Não foi possível disparar oferta AWIN no momento (desconectado)' });
-    res.json({ ok: true, store: deal.store, title: deal.title, url: deal.url });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  // 2. Loop Pechinchou
+  const schedulePechinchou = () => {
+    if (isShuttingDown) return;
+    pechinchouLoopTimer = setTimeout(async () => {
+      try { await autoUpdatePechinchouDeals({ force: false }); } catch (_) {}
+      schedulePechinchou();
+    }, pechMin * 60 * 1000);
+    if (typeof pechinchouLoopTimer.unref === 'function') pechinchouLoopTimer.unref();
+  };
+  schedulePechinchou();
+
+  // 3. Loop AWIN API Sync (cupons & promoções)
+  const runAwinApiTick = async () => {
+    if (!process.env.AWIN_API_TOKEN || awinSyncInFlight || isShuttingDown) return;
+    awinSyncInFlight = true;
+    try {
+      await syncAwinPromotions();
+    } catch (e) {
+      logEntry('WARN', '[AWIN-API] Falha no sync periódico: ' + e.message);
+    } finally {
+      awinSyncInFlight = false;
+    }
+  };
+  if (process.env.AWIN_API_TOKEN) {
+    const initialAwinTimer = setTimeout(runAwinApiTick, 12000);
+    if (typeof initialAwinTimer.unref === 'function') initialAwinTimer.unref();
   }
-});
+  const scheduleAwinSync = () => {
+    if (isShuttingDown) return;
+    awinSyncLoopTimer = setTimeout(async () => {
+      await runAwinApiTick();
+      scheduleAwinSync();
+    }, awinSyncHrs * 60 * 60 * 1000);
+    if (typeof awinSyncLoopTimer.unref === 'function') awinSyncLoopTimer.unref();
+  };
+  scheduleAwinSync();
 
-async function dispatchAwinBatch(count = 10, delayMs = 5000, options = {}) {
-  logEntry('AWIN', `[Blast] Iniciando disparo em lote de ${count} ofertas AWIN (SOMENTE WhatsApp)...`);
+  // 4. Auto Git Sync (desativado por padrão; só roda se ENABLE_AUTO_GIT_SYNC=true)
+  startHourlyGitSync();
+}
+
+// ── Disparo em Lote Seguro (Sempre via DispatchQueue + Limite maxBatchCount) ─
+async function dispatchAwinBatch(count = 5, options = {}) {
+  const safeCount = clampBatchCount(count, 5);
+  logEntry('AWIN', `[Lote] Enfileirando ${safeCount} oferta(s) na fila anti-ban...`);
   const results = [];
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < safeCount; i++) {
     try {
       const deal = await dispatchNextAwinRotation({ force: true, ...options });
       if (deal) results.push(deal);
     } catch (e) {
-      logEntry('WARN', `Erro no disparo #${i + 1} do blast: ${e.message}`);
-    }
-    if (i < count - 1) {
-      await new Promise((r) => setTimeout(r, delayMs));
+      logEntry('WARN', `Erro ao enfileirar item #${i + 1}: ${e.message}`);
     }
   }
-  logEntry('AWIN', `[Blast] Concluído disparo de ${results.length}/${count} ofertas AWIN.`);
+  logEntry('AWIN', `[Lote] ${results.length}/${safeCount} oferta(s) enfileirada(s) com jitter anti-ban.`);
   return results;
 }
 
-app.post('/api/blast-awin', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.body?.count || 10, 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas AWIN iniciado em segundo plano!` });
-  dispatchAwinBatch(count, 5000, { force: true }).catch((e) => logEntry('ERROR', 'Erro no blast AWIN: ' + e.message));
-});
-
-// Endpoint direto para disparo imediato de 10 ofertas no WhatsApp (sem travas)
-app.get('/api/trigger-lancar', requireApiAuth, async (req, res) => {
-  res.json({ ok: true, message: 'Disparo de 10 ofertas AWIN iniciado com sucesso no Grupo VIP!' });
-  dispatchAwinBatch(10, 4000, { force: true }).catch((e) => logEntry('ERROR', 'Erro no blast AWIN: ' + e.message));
-});
-
-// Endpoint com token de segurança simplificado para disparo imediato sob demanda
-app.get('/api/lancar-agora', requireApiAuth, async (req, res) => {
-  const token = extractApiKey(req);
-  if (!isValidApiKey(token)) {
-    return res.status(401).json({ error: 'Token de autorização inválido.' });
-  }
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo imediato de ${count} ofertas iniciado com sucesso no Grupo VIP!` });
-  dispatchAwinBatch(count, 3500, { force: true }).catch((e) => logEntry('ERROR', 'Erro no lancar-agora: ' + e.message));
-});
-
-// Endpoint com token de seguranca simplificado para disparo imediato de Achadinho Shopee sob demanda
-
-// ── Disparo do Especial de Natal & Amigo Secreto (Presentes até R$ 50) ───────
-async function sendHolidayGiftDeal(source = 'MANUAL') {
-  const deal = await getNextHolidayGiftDeal();
-  if (!deal) throw new Error('Nenhum produto de presente encontrado no catálogo.');
-  if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') throw new Error('WhatsApp desconectado no momento.');
-
-  const hdUrl = upgradeToHdImage(deal.imageUrl);
-  const imgBuf = await prepareWhatsAppImage(hdUrl || deal.imageUrl);
-  if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') throw new Error('WhatsApp desconectou durante o carregamento da imagem.');
-  const jidsToSend = getTargetJids();
-  for (const targetJid of jidsToSend) {
-    if (!targetJid.endsWith('@g.us')) continue;
+async function dispatchBrandBatch(brandName, getterFn, count = 1) {
+  const safeCount = clampBatchCount(count, 1);
+  logEntry(brandName.toUpperCase(), `[Lote] Enfileirando ${safeCount} oferta(s) de ${brandName} na fila anti-ban...`);
+  const results = [];
+  for (let i = 0; i < safeCount; i++) {
     try {
-      if (imgBuf) {
-        await waSocket.sendMessage(targetJid, { image: imgBuf, caption: deal.text, mimetype: 'image/jpeg' });
-      } else {
-        await waSocket.sendMessage(targetJid, { text: deal.text });
-      }
-    } catch (sendErr) {
-      logEntry('WARN', `Falha ao enviar imagem no grupo ${targetJid}, tentando apenas texto: ` + sendErr.message);
+      let deal = null;
       try {
-        await waSocket.sendMessage(targetJid, { text: deal.text });
-      } catch (textErr) {
-        logEntry('ERROR', `Falha ao enviar texto no grupo ${targetJid}: ` + textErr.message);
-        throw textErr;
+        deal = await getNextBrandDeal(brandName);
+      } catch (err) {
+        logEntry('WARN', `Aviso na rotação de ${brandName}: ${err.message}`);
       }
+      if (!deal && typeof getterFn === 'function') {
+        deal = await getterFn(i);
+      }
+      if (!deal || !deal.text) continue;
+
+      const rawUrl = deal.rawUrl || deal.url || '';
+      const cid = rawUrl ? extractCanonicalId(rawUrl) : null;
+      const enqueued = dispatchQueue.enqueue({
+        type: deal.imageUrl ? 'image' : 'text',
+        imageUrl: deal.imageUrl || null,
+        text: deal.text || deal.formattedText,
+        title: deal.title,
+        store: deal.store || brandName,
+        url: deal.url,
+        canonicalIds: cid ? [cid] : [],
+        keyword: deal.title,
+        source: `BRAND_${brandName.toUpperCase()}`,
+        force: true,
+        _rotationMeta: deal._rotationMeta || null
+      }, { priority: true, bypassLimit: true });
+
+      if (enqueued.accepted) results.push(deal);
+    } catch (e) {
+      logEntry('WARN', `Erro ao enfileirar oferta de ${brandName}: ${e.message}`);
     }
   }
-  logEntry('NATAL', `🎁 [${source}] Especial de Natal enviado: ${deal.title} (R$ ${deal.price ? deal.price : 'N/A'})`);
-  return deal;
+  return results;
 }
 
-let holidayTestInProgress = false;
-
-async function executeHolidayTestTick() {
-  if (!holidayTestState.active) return;
-  if (holidayTestInProgress) return;
-
-  if (!isConnected || !waSocket) {
-    logEntry('WARN', `[Teste 30 min] WhatsApp em reconexão. Retentando em 15s (${holidayTestState.dispatchedCount + 1}/${HOLIDAY_TEST_TOTAL})...`);
-    if (holidayTestState.active) {
-      setTimeout(executeHolidayTestTick, 15000);
-    }
-    return;
-  }
-
-  holidayTestInProgress = true;
+// ── Rotas de Disparo Manual / Marcas (todas protegidas por requireApiAuth) ───
+app.all(['/api/send-awin', '/api/trigger-awin'], requireApiAuth, async (req, res) => {
   try {
-    const currentStep = holidayTestState.dispatchedCount + 1;
-    const deal = await sendHolidayGiftDeal(`TESTE-30MIN #${currentStep}/${HOLIDAY_TEST_TOTAL}`);
-    holidayTestState.dispatchedCount++;
-    holidayTestState.dispatchedProducts.push({
-      step: currentStep,
-      time: new Date().toISOString(),
-      title: deal.title,
-      price: deal.price,
-      url: deal.url
-    });
-
-    if (holidayTestState.dispatchedCount >= HOLIDAY_TEST_TOTAL) {
-      holidayTestState.active = false;
-      holidayTestState.nextDispatchAt = null;
-      if (holidayTestTimer) {
-        clearTimeout(holidayTestTimer);
-        holidayTestTimer = null;
-      }
-      logEntry('NATAL_TEST', '🎉 Teste de 30 minutos concluído com sucesso! 6 produtos enviados com sucesso a cada 5 minutos.');
-    } else {
-      holidayTestState.nextDispatchAt = new Date(Date.now() + HOLIDAY_TEST_INTERVAL_MS).toISOString();
-      logEntry('NATAL_TEST', `✅ Disparo ${currentStep}/${HOLIDAY_TEST_TOTAL} enviado com sucesso! Próximo em 5 minutos.`);
-
-      if (holidayTestTimer) clearTimeout(holidayTestTimer);
-      holidayTestTimer = setTimeout(async () => {
-        await executeHolidayTestTick();
-      }, HOLIDAY_TEST_INTERVAL_MS);
-    }
+    const deal = await dispatchNextAwinRotation({ force: true });
+    if (!deal) return res.status(503).json({ ok: false, error: 'Não foi possível enfileirar oferta AWIN no momento' });
+    res.json({ ok: true, queued: true, store: deal.store, title: deal.title, url: deal.url });
   } catch (err) {
-    holidayTestState.lastError = err.message;
-    logEntry('ERROR', `[Teste 30 min] Erro no disparo ${holidayTestState.dispatchedCount + 1}/${HOLIDAY_TEST_TOTAL}: ${err.message}. Retentando em 20s...`);
-    if (holidayTestState.active && holidayTestState.dispatchedCount < HOLIDAY_TEST_TOTAL) {
-      setTimeout(executeHolidayTestTick, 20000);
-    }
-  } finally {
-    holidayTestInProgress = false;
+    res.status(500).json({ ok: false, error: err.message });
   }
-}
+});
 
-function startHoliday30MinTest() {
-  if (holidayTestTimer) {
-    clearTimeout(holidayTestTimer);
-    holidayTestTimer = null;
-  }
-  holidayTestState = {
-    active: true,
-    dispatchedCount: 0,
-    totalToDispatch: HOLIDAY_TEST_TOTAL,
-    intervalMinutes: 5,
-    startTime: new Date().toISOString(),
-    nextDispatchAt: new Date(Date.now() + 5000).toISOString(),
-    dispatchedProducts: [],
-    lastError: null
-  };
-  logEntry('NATAL_TEST', '🚀 Teste de 30 minutos iniciado: 6 produtos de presente serão disparados a cada 5 minutos.');
+app.post('/api/blast-awin', requireApiAuth, (req, res) => {
+  const count = clampBatchCount(req.body?.count || 5, 5);
+  res.json({ ok: true, queued: true, count, message: `Enfileiramento anti-ban de ${count} ofertas AWIN iniciado!` });
+  dispatchAwinBatch(count, { force: true }).catch((e) => logEntry('ERROR', 'Erro no blast AWIN: ' + e.message));
+});
 
-  setTimeout(async () => {
-    await executeHolidayTestTick();
-  }, 5000);
+app.get('/api/trigger-lancar', requireApiAuth, (req, res) => {
+  const count = clampBatchCount(req.query.count || 5, 5);
+  res.json({ ok: true, queued: true, count, message: `Enfileiramento de ${count} ofertas iniciado na fila anti-ban!` });
+  dispatchAwinBatch(count, { force: true }).catch((e) => logEntry('ERROR', 'Erro no trigger-lancar: ' + e.message));
+});
 
-  return holidayTestState;
-}
+app.get('/api/lancar-agora', requireApiAuth, (req, res) => {
+  const count = clampBatchCount(req.query.count || 1, 1);
+  res.json({ ok: true, queued: true, count, message: `Disparo de ${count} oferta(s) enfileirado com sucesso!` });
+  dispatchAwinBatch(count, { force: true }).catch((e) => logEntry('ERROR', 'Erro no lancar-agora: ' + e.message));
+});
 
-// Endpoint para disparo imediato único do Especial de Natal
 app.get('/api/trigger-natal', requireApiAuth, async (req, res) => {
-  const token = extractApiKey(req);
-  if (token && !isValidApiKey(token)) {
-    return res.status(401).json({ error: 'Token de autorização inválido.' });
-  }
   try {
     const deal = await sendHolidayGiftDeal('MANUAL_API');
-    res.json({ ok: true, message: 'Especial de Natal até R$ 50 enviado com sucesso!', store: 'Especial de Natal', deal: { title: deal.title, price: deal.price, url: deal.url } });
+    res.json({ ok: true, queued: true, message: 'Especial de Natal enfileirado!', store: 'Especial de Natal', deal: { title: deal.title, price: deal.price, url: deal.url } });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Endpoint para iniciar o teste automatizado de 30 minutos (6 disparos, 5 min)
 app.get('/api/start-holiday-test', requireApiAuth, (req, res) => {
   const result = startHoliday30MinTest();
   res.json({ ok: true, message: 'Teste de 30 minutos do Especial de Natal iniciado!', test: result });
 });
 
-// Endpoint para pausar/interromper o teste de 30 minutos
 app.get('/api/stop-holiday-test', requireApiAuth, (req, res) => {
-  if (holidayTestTimer) {
-    clearInterval(holidayTestTimer);
-    holidayTestTimer = null;
-  }
+  if (holidayTestTimer) { clearTimeout(holidayTestTimer); holidayTestTimer = null; }
   holidayTestState.active = false;
   holidayTestState.nextDispatchAt = null;
   res.json({ ok: true, message: 'Teste de 30 minutos interrompido.', test: holidayTestState });
 });
 
 app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
-  const token = extractApiKey(req);
-  if (!isValidApiKey(token)) {
-    return res.status(401).json({ error: 'Token de autorizacao invalido.' });
-  }
-  if (!isConnected || !groupJid) {
-    return res.status(503).json({ error: 'Bot nao conectado ou grupo nao encontrado' });
-  }
+  if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
   try {
-    const fallbackShopee = PRODUCTS.filter(item => item.quotes.some(q => q.store === 'Shopee'));
+    const fallbackShopee = PRODUCTS.filter((item) => item.quotes.some((q) => q.store === 'Shopee'));
     const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
-    if (!p) {
-      return res.status(404).json({ error: 'Nenhum produto Shopee encontrado no catalogo' });
-    }
+    if (!p) return res.status(404).json({ error: 'Nenhum produto Shopee encontrado no catálogo' });
     const caption = buildOfferMessage(p);
-    await sendProductMessage(p, caption);
-    logEntry('MANUAL', 'Achadinho Shopee disparado: ' + p.title);
-    res.json({ ok: true, message: 'Achadinho Shopee enviado com sucesso no Grupo VIP!', product: p.title });
+    enqueueProductOffer(p, caption, { source: 'MANUAL_SHOPEE', force: true, priority: true, bypassLimit: true });
+    logEntry('MANUAL', 'Achadinho Shopee enfileirado: ' + p.title);
+    res.json({ ok: true, queued: true, message: 'Achadinho Shopee enfileirado na fila anti-ban!', product: p.title });
   } catch (err) {
     logEntry('ERROR', 'Erro ao disparar Shopee: ' + err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ── Disparo em Lote de Ofertas Oficiais Nike Brasil ──────────────────────────
-async function dispatchNikeBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('nike', getSpecificNikeDeal, count, delayMs);
+// Registro enxuto de rotas de marcas parceiras (todas via DispatchQueue + limite seguro)
+const BRAND_TRIGGER_ROUTES = [
+  { paths: ['/api/trigger-nike', '/api/send-nike'], store: 'Nike', key: 'nike', fn: getSpecificNikeDeal },
+  { paths: ['/api/trigger-amazon'], store: 'Amazon', key: 'amazon', fn: getSpecificAmazonDeal, defaultCount: 2 },
+  { paths: ['/api/trigger-ml'], store: 'Mercado Livre', key: 'ml', fn: getSpecificMLDeal },
+  { paths: ['/api/trigger-kabum'], store: 'KaBuM!', key: 'kabum', fn: getSpecificKabumDeal },
+  { paths: ['/api/trigger-olympikus'], store: 'Olympikus', key: 'olympikus', fn: getSpecificOlympikusDeal },
+  { paths: ['/api/trigger-clovis'], store: 'Clovis Calçados', key: 'clovis', fn: getSpecificClovisDeal },
+  { paths: ['/api/trigger-lego'], store: 'Lego Brasil', key: 'lego', fn: getSpecificLegoDeal },
+  { paths: ['/api/trigger-ninja'], store: 'Shark-Ninja', key: 'ninja', fn: getSpecificNinjaDeal },
+  { paths: ['/api/trigger-underarmour'], store: 'Under Armour', key: 'underArmour', fn: getSpecificUnderArmourDeal },
+  { paths: ['/api/trigger-hope'], store: 'Hope Lingerie', key: 'hope', fn: getSpecificHopeDeal },
+  { paths: ['/api/trigger-lacoste'], store: 'Lacoste Brasil', key: 'lacoste', fn: getSpecificLacosteDeal },
+  { paths: ['/api/trigger-lg'], store: 'LG Brasil', key: 'lg', fn: getSpecificLGDeal },
+  { paths: ['/api/trigger-ali', '/api/trigger-aliexpress', '/api/send-ali', '/api/send-aliexpress'], store: 'AliExpress', key: 'aliexpress', fn: getSpecificAliExpressDeal },
+  { paths: ['/api/trigger-cea'], store: 'C&A Brasil', key: 'cea', fn: getSpecificCeaDeal },
+  { paths: ['/api/trigger-stanley'], store: 'Stanley Brasil', key: 'stanley', fn: getSpecificStanleyDeal },
+  { paths: ['/api/trigger-decathlon'], store: 'Decathlon Brasil', key: 'decathlon', fn: getSpecificDecathlonDeal },
+  { paths: ['/api/trigger-venancio'], store: 'Drogaria Venancio', key: 'venancio', fn: getSpecificVenancioDeal },
+  { paths: ['/api/trigger-puma', '/api/send-puma'], store: 'Puma', key: 'puma', fn: getSpecificPumaDeal },
+  { paths: ['/api/trigger-giuliana', '/api/trigger-gflores', '/api/send-giuliana'], store: 'Giuliana Flores', key: 'giuliana', fn: getSpecificGiulianaDeal },
+  { paths: ['/api/trigger-mizuno', '/api/send-mizuno'], store: 'Mizuno', key: 'mizuno', fn: getSpecificMizunoDeal },
+  { paths: ['/api/trigger-havaianas', '/api/send-havaianas'], store: 'Havaianas', key: 'havaianas', fn: getSpecificHavaianasDeal }
+];
+
+for (const route of BRAND_TRIGGER_ROUTES) {
+  app.all(route.paths, requireApiAuth, (req, res) => {
+    const count = clampBatchCount(req.query.count || req.body?.count || route.defaultCount || 1, route.defaultCount || 1);
+    res.json({ ok: true, queued: true, store: route.store, count, message: `Enfileiramento de ${count} oferta(s) ${route.store} iniciado!` });
+    dispatchBrandBatch(route.key, route.fn, count).catch((e) => logEntry('ERROR', `Erro no disparo ${route.store}: ${e.message}`));
+  });
 }
 
-app.all(['/api/trigger-nike', '/api/send-nike'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'Nike', message: `Disparo de ${count} ofertas oficiais Nike iniciado!` });
-  dispatchBrandBatch('nike', getSpecificNikeDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Nike: ' + e.message));
-});
-
-// ── Disparo em Lote de Ofertas Oficiais Amazon Brasil ────────────────────────
-async function dispatchAmazonBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('amazon', getSpecificAmazonDeal, count, delayMs);
-}
-
-app.get('/api/trigger-amazon', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '2', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais da Amazon iniciado com sucesso!` });
-  dispatchAmazonBatch(count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Amazon: ' + e.message));
-});
-
-// ── Disparo em Lote de Ofertas Oficiais Mercado Livre ─────────────────────────
-async function dispatchMLBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('ml', getSpecificMLDeal, count, delayMs);
-}
-
-app.get('/api/trigger-ml', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais do Mercado Livre iniciado com sucesso!` });
-  dispatchMLBatch(count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Mercado Livre: ' + e.message));
-});
-
-// ── Disparo em Lote de Ofertas Oficiais KaBuM! ──────────────────────────────
-async function dispatchKabumBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('kabum', getSpecificKabumDeal, count, delayMs);
-}
-
-app.get('/api/trigger-kabum', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais KaBuM! iniciado com sucesso!` });
-  dispatchKabumBatch(count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast KaBuM: ' + e.message));
-});
-
-// ── Disparo em Lote de Ofertas Oficiais Olympikus ────────────────────────────
-async function dispatchOlympikusBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('olympikus', getSpecificOlympikusDeal, count, delayMs);
-}
-
-app.get('/api/trigger-olympikus', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Olympikus iniciado com sucesso!` });
-  dispatchOlympikusBatch(count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Olympikus: ' + e.message));
-});
-
-// ── Disparo em Lote de Ofertas Oficiais Clovis Calçados ───────────────────────
-async function dispatchClovisBatch(count = 1, delayMs = 4000) {
-  return dispatchBrandBatch('clovis', getSpecificClovisDeal, count, delayMs);
-}
-
-app.get('/api/trigger-clovis', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Clovis Calçados iniciado com sucesso!` });
-  dispatchClovisBatch(count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Clovis Calçados: ' + e.message));
-});
-
-// ── Disparo Genérico em Lote por Marca Oficial AWIN ───────────────────────────
-async function dispatchBrandBatch(brandName, getterFn, count = 1, delayMs = 4000) {
-  logEntry(brandName.toUpperCase(), `[Disparo] Enviando ${count} oferta(s) oficial(is) sem repetição de ${brandName}...`);
-  const results = [];
-  for (let i = 0; i < count; i++) {
-    try {
-      // 1. Prioriza getNextBrandDeal com rotação anti-duplicidade salva no MongoDB
-      let deal = null;
-      try {
-        if (typeof getNextBrandDeal === 'function') {
-          deal = await getNextBrandDeal(brandName);
-        }
-      } catch (err) {
-        logEntry('WARN', `Aviso na rotação de ${brandName}: ${err.message}`);
-      }
-
-      // 2. Fallback para getterFn se necessário
-      if (!deal && typeof getterFn === 'function') {
-        deal = await getterFn(i);
-      }
-      if (!deal || !deal.imageUrl) continue;
-
-      const hdImageUrl = upgradeToHdImage(deal.imageUrl) || deal.imageUrl;
-      const jids = getTargetJids();
-      if (isConnected && waSocket && jids.length > 0) {
-        for (const jid of jids) {
-          if (!jid.endsWith('@g.us')) continue;
-          try {
-            const imgBuf = await prepareWhatsAppImage(hdImageUrl);
-            if (imgBuf) {
-              const resMsg = await waSocket.sendMessage(jid, {
-                image: imgBuf,
-                mimetype: 'image/jpeg',
-                caption: deal.text || deal.formattedText
-              });
-              if (resMsg?.key?.id && resMsg?.message) messageStore.set(resMsg.key.id, resMsg);
-              logEntry(`${brandName.toUpperCase()}_WA`, `Foto HD enviada para ${jid}: ${deal.title}`);
-            }
-          } catch (imgErr) {
-            logEntry('WARN', `Falha ao enviar foto HD ${brandName} (${jid}): ${imgErr.message}`);
-          }
-        }
-      }
-
-
-      results.push(deal);
-      logEntry(brandName.toUpperCase(), `✅ Oferta ${brandName} enviada: ${deal.title}`);
-    } catch (e) {
-      logEntry('WARN', `Erro no disparo de ${brandName}: ${e.message}`);
-    }
-    if (i < count - 1) {
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-  }
-  return results;
-}
-
-app.get('/api/trigger-lego', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Lego Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('Lego', getSpecificLegoDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Lego: ' + e.message));
-});
-
-app.get('/api/trigger-ninja', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Shark-Ninja iniciado com sucesso!` });
-  dispatchBrandBatch('SharkNinja', getSpecificNinjaDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Ninja: ' + e.message));
-});
-
-app.get('/api/trigger-underarmour', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Under Armour iniciado com sucesso!` });
-  dispatchBrandBatch('UnderArmour', getSpecificUnderArmourDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Under Armour: ' + e.message));
-});
-
-app.get('/api/trigger-hope', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Hope Lingerie iniciado com sucesso!` });
-  dispatchBrandBatch('HopeLingerie', getSpecificHopeDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Hope Lingerie: ' + e.message));
-});
-
-app.get('/api/trigger-lacoste', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Lacoste Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('Lacoste', getSpecificLacosteDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Lacoste: ' + e.message));
-});
-
-app.get('/api/trigger-lg', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais LG Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('LG', getSpecificLGDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast LG: ' + e.message));
-});
-
-app.get('/api/trigger-aliexpress', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais AliExpress iniciado com sucesso!` });
-  dispatchBrandBatch('AliExpress', getSpecificAliExpressDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast AliExpress: ' + e.message));
-});
-
-app.get('/api/trigger-cea', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais C&A Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('CeA', getSpecificCeaDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast C&A: ' + e.message));
-});
-
-app.get('/api/trigger-stanley', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Stanley Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('Stanley', getSpecificStanleyDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Stanley: ' + e.message));
-});
-
-app.get('/api/trigger-decathlon', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Decathlon Brasil iniciado com sucesso!` });
-  dispatchBrandBatch('Decathlon', getSpecificDecathlonDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Decathlon: ' + e.message));
-});
-
-app.get('/api/trigger-venancio', requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || '1', 10);
-  res.json({ ok: true, message: `Disparo de ${count} ofertas oficiais Drogaria Venancio iniciado com sucesso!` });
-  dispatchBrandBatch('Venancio', getSpecificVenancioDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Venancio: ' + e.message));
-});
-
-
-
-app.all(['/api/trigger-puma', '/api/send-puma'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'Puma', message: `Disparo de ${count} ofertas Puma iniciado!` });
-  dispatchBrandBatch('Puma', getSpecificPumaDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Puma: ' + e.message));
-});
-
-app.all(['/api/trigger-giuliana', '/api/trigger-gflores', '/api/send-giuliana'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'Giuliana Flores', message: `Disparo de ${count} ofertas Giuliana Flores iniciado!` });
-  dispatchBrandBatch('Giuliana Flores', getSpecificGiulianaDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Giuliana Flores: ' + e.message));
-});
-
-app.all(['/api/trigger-mizuno', '/api/send-mizuno'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'Mizuno', message: `Disparo de ${count} ofertas Mizuno iniciado!` });
-  dispatchBrandBatch('Mizuno', getSpecificMizunoDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Mizuno: ' + e.message));
-});
-
-app.all(['/api/trigger-havaianas', '/api/send-havaianas'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'Havaianas', message: `Disparo de ${count} ofertas Havaianas iniciado!` });
-  dispatchBrandBatch('Havaianas', getSpecificHavaianasDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast Havaianas: ' + e.message));
-});
-
-app.all(['/api/trigger-ali', '/api/trigger-aliexpress', '/api/send-ali', '/api/send-aliexpress'], requireApiAuth, async (req, res) => {
-  const count = parseInt(req.query.count || req.body?.count || '1', 10);
-  res.json({ ok: true, store: 'AliExpress', message: `Disparo de ${count} ofertas AliExpress iniciado!` });
-  dispatchBrandBatch('AliExpress', getSpecificAliExpressDeal, count, 4000).catch((e) => logEntry('ERROR', 'Erro no blast AliExpress: ' + e.message));
-});
-
-app.all(['/api/send-awin', '/api/trigger-awin'], requireApiAuth, async (req, res) => {
-  try {
-    const deal = await dispatchNextAwinRotation({ force: true });
-    if (!deal) return res.status(500).json({ ok: false, error: 'Não foi possível disparar oferta AWIN no momento' });
-    res.json({ ok: true, store: deal.store, title: deal.title, url: deal.url });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-// Endpoint para sincronização manual imediata com o GitHub
 app.get('/api/trigger-git-sync', requireApiAuth, async (req, res) => {
   try {
     const result = await runGitSync();
@@ -1687,10 +1583,6 @@ app.get('/api/trigger-git-sync', requireApiAuth, async (req, res) => {
   }
 });
 
-// Inicia o sincronizador automático com o GitHub a cada 1 hora
-startHourlyGitSync();
-
-// Endpoint para sincronização manual ou por webhook da API AWIN
 app.get('/api/sync-awin-api', requireApiAuth, async (req, res) => {
   try {
     const result = await syncAwinPromotions();
@@ -1700,104 +1592,60 @@ app.get('/api/sync-awin-api', requireApiAuth, async (req, res) => {
   }
 });
 
-// Sincronização inicial na inicialização e a cada 6 horas se o token estiver configurado
-if (process.env.AWIN_API_TOKEN) {
-  setTimeout(() => {
-    syncAwinPromotions().catch((e) => logEntry('WARN', '[AWIN-API] Falha no sync inicial: ' + e.message));
-  }, 12000);
-}
-
-setInterval(() => {
-  if (process.env.AWIN_API_TOKEN) {
-    syncAwinPromotions().catch((e) => logEntry('WARN', '[AWIN-API] Falha no sync periódico: ' + e.message));
-  }
-}, 6 * 60 * 60 * 1000);
-
-// Endpoint direto para disparo de teste de 1 oferta oficial da KaBuM com foto real
-app.get('/api/debug-kabum', requireApiAuth, (req, res) => {
-  const https = require('https');
-  const target = req.query.url || 'https://www.kabum.com.br/produto/509367';
-  const reqKabum = https.get(target, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'pt-BR,pt;q=0.9'
-    },
-    timeout: 8000
-  }, (r) => {
-    let body = '';
-    r.on('data', c => { if (body.length < 2000) body += c; });
-    r.on('end', () => {
-      res.json({ statusCode: r.statusCode, location: r.headers.location, preview: body.substring(0, 500) });
+// Endpoint diagnóstico KaBuM protegido contra SSRF (restrito estritamente a kabum.com.br)
+app.get('/api/debug-kabum', requireApiAuth, async (req, res) => {
+  const target = String(req.query.url || 'https://www.kabum.com.br/produto/509367');
+  try {
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || !(host === 'kabum.com.br' || host.endsWith('.kabum.com.br'))) {
+      return res.status(400).json({ error: 'Domínio não permitido. Apenas URLs HTTPS da kabum.com.br são aceitas.' });
+    }
+    if (!(await isSafePublicUrlAsync(target))) {
+      return res.status(403).json({ error: 'Destino bloqueado por proteção anti-SSRF.' });
+    }
+    const r = await axios.get(target, {
+      timeout: 8000,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept': 'text/html,application/xhtml+xml'
+      }
     });
-  });
-  reqKabum.on('error', e => res.json({ error: e.message }));
-  reqKabum.on('timeout', () => { reqKabum.destroy(); res.json({ error: 'timeout' }); });
+    res.json({ statusCode: r.status, location: r.headers.location || null, preview: String(r.data || '').substring(0, 400) });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.get('/api/test-kabum', requireApiAuth, async (req, res) => {
   try {
     const idx = parseInt(req.query.i || '0', 10);
     const deal = await getSpecificKabumDeal(idx);
-    if (!deal) return res.status(500).json({ error: 'Oferta KaBuM não encontrada' });
-
-    let sent = false;
-    const hdImageUrl = upgradeToHdImage(deal.imageUrl);
-    const jids = getTargetJids();
-    for (const jid of jids) {
-      if (!jid.endsWith('@g.us')) continue;
-      if (hdImageUrl) {
-        try {
-          const imgRes = await axios.get(hdImageUrl, {
-            responseType: 'arraybuffer',
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-              'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
-            },
-            timeout: 7000
-          });
-          if (imgRes.status === 200 && imgRes.data && imgRes.data.length > 0) {
-            const resMsg = await waSocket.sendMessage(jid, {
-              image: Buffer.from(imgRes.data),
-              caption: deal.text
-            });
-            if (resMsg?.key?.id && resMsg?.message) messageStore.set(resMsg.key.id, resMsg);
-            logEntry('AWIN_WA', `Foto HD oficial enviada para ${jid}, id: ${resMsg?.key?.id || 'ok'}`);
-            sent = true;
-          }
-        } catch (imgErr) {
-          logEntry('WARN', 'Falha ao baixar foto KaBuM HD: ' + imgErr.message);
-        }
-      }
-      if (!sent) {
-        const resMsg = await waSocket.sendMessage(jid, { text: deal.text });
-        if (resMsg?.key?.id && resMsg?.message) messageStore.set(resMsg.key.id, resMsg);
-        sent = true;
-      }
-    }
-
-
-    logEntry('AWIN', `[Teste KaBuM] Oferta postada: ${deal.title}`);
-    res.json({ ok: true, store: deal.store, title: deal.title, imageUrl: hdImageUrl, sent });
+    if (!deal) return res.status(404).json({ error: 'Oferta KaBuM não encontrada' });
+    dispatchQueue.enqueue({
+      type: deal.imageUrl ? 'image' : 'text',
+      imageUrl: deal.imageUrl,
+      text: deal.text,
+      title: deal.title,
+      store: deal.store,
+      url: deal.url,
+      source: 'TEST_KABUM',
+      force: true,
+      skipDedup: true
+    }, { priority: true, bypassLimit: true });
+    res.json({ ok: true, queued: true, store: deal.store, title: deal.title, imageUrl: deal.imageUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Endpoint diagnóstico para inspeção de logs recentes
-app.get('/api/recent-logs', requireApiAuth, (req, res) => {
-  res.json({
-    totalLogs: messageLog.length,
-    logs: messageLog.slice(0, 40)
-  });
-});
-
-// Endpoint diagnóstico para listar grupos conectados
 app.get('/api/groups', requireApiAuth, async (req, res) => {
   if (!waSocket) return res.json({ error: 'Socket offline' });
   try {
     const groups = await waSocket.groupFetchAllParticipating();
-    const list = Object.values(groups).map(g => ({
+    const list = Object.values(groups).map((g) => ({
       id: g.id,
       subject: g.subject,
       participantsCount: g.participants?.length || 0,
@@ -1809,7 +1657,6 @@ app.get('/api/groups', requireApiAuth, async (req, res) => {
   }
 });
 
-// Endpoint diagnóstico para detalhes de metadados de grupo (participantes, admin, announce)
 app.get('/api/group-details', requireApiAuth, async (req, res) => {
   if (!waSocket) return res.status(503).json({ error: 'Socket offline' });
   const target = req.query.jid || groupJid;
@@ -1817,29 +1664,24 @@ app.get('/api/group-details', requireApiAuth, async (req, res) => {
   try {
     const meta = await waSocket.groupMetadata(target);
     const myId = waSocket.user?.id ? waSocket.user.id.split(':')[0] : null;
-    const meParticipant = meta.participants?.find(p => myId && p.id.startsWith(myId));
+    const meParticipant = meta.participants?.find((p) => myId && p.id.startsWith(myId));
     res.json({
       id: meta.id,
       subject: meta.subject,
-      owner: meta.owner,
+      owner: maskSensitiveData(meta.owner || ''),
       creation: meta.creation,
       desc: meta.desc?.toString(),
       restrict: meta.restrict,
       announce: meta.announce,
-      botPhone: myId,
+      botPhone: maskSensitiveData(myId || ''),
       botIsAdmin: !!(meParticipant && (meParticipant.admin === 'admin' || meParticipant.admin === 'superadmin')),
-      participantsCount: meta.participants?.length || 0,
-      participants: (meta.participants || []).map(p => ({
-        id: p.id,
-        admin: p.admin || null
-      }))
+      participantsCount: meta.participants?.length || 0
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
-// Endpoint diagnóstico para testar envio no WhatsApp e retornar chave de confirmação
 app.get('/api/test-send', requireApiAuth, async (req, res) => {
   if (!waSocket || !isConnected) return res.status(503).json({ error: 'Socket offline ou não conectado' });
   const target = req.query.jid || groupJid;
@@ -1848,26 +1690,19 @@ app.get('/api/test-send', requireApiAuth, async (req, res) => {
     const result = await waSocket.sendMessage(target, { text: msg });
     if (result?.key?.id && result?.message) messageStore.set(result.key.id, result);
     logEntry('TEST_SEND', `Teste enviado para ${target}, id: ${result?.key?.id}`);
-    res.json({
-      ok: true,
-      target,
-      key: result?.key,
-      status: result?.status
-    });
+    res.json({ ok: true, target, key: result?.key, status: result?.status });
   } catch (err) {
     logEntry('ERROR', `Erro no teste de envio para ${target}: ${err.message}`);
     res.status(500).json({ error: err.message });
   }
 });
 
-// Endpoint diagnóstico completo de saúde do servidor, disco, memória e erros (Protegido)
 app.get('/api/server-health', requireApiAuth, async (req, res) => {
-  const os = require('os');
   let diskRoot = null;
   let diskSession = null;
   try {
     if (fs.statfsSync) {
-      const sRoot = fs.statfsSync('/');
+      const sRoot = fs.statfsSync(process.platform === 'win32' ? path.parse(__dirname).root : '/');
       diskRoot = {
         totalGB: ((sRoot.bsize * sRoot.blocks) / 1024 / 1024 / 1024).toFixed(2),
         freeGB: ((sRoot.bsize * sRoot.bfree) / 1024 / 1024 / 1024).toFixed(2),
@@ -1891,10 +1726,10 @@ app.get('/api/server-health', requireApiAuth, async (req, res) => {
       const files = fs.readdirSync(SESSION_DIR);
       sessionFilesCount = files.length;
       for (const f of files) {
-        try { sessionSizeBytes += fs.statSync(path.join(SESSION_DIR, f)).size; } catch (e) {}
+        try { sessionSizeBytes += fs.statSync(path.join(SESSION_DIR, f)).size; } catch (_) {}
       }
     }
-  } catch (e) {}
+  } catch (_) {}
 
   res.json({
     timestamp: new Date().toISOString(),
@@ -1911,43 +1746,42 @@ app.get('/api/server-health', requireApiAuth, async (req, res) => {
       heapTotal: Math.round(process.memoryUsage().heapTotal / 1024 / 1024),
       heapUsed: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
     },
-    disk: {
-      root: diskRoot,
-      sessionDisk: diskSession
-    },
+    disk: { root: diskRoot, sessionDisk: diskSession },
     storage: {
       hasMongoUri: !!process.env.MONGO_URI,
-      sessionDir: SESSION_DIR,
       sessionDirExists: fs.existsSync(SESSION_DIR),
       sessionFilesCount,
-      sessionSizeMB: (sessionSizeBytes / 1024 / 1024).toFixed(2)
+      sessionSizeMB: (sessionSizeBytes / 1024 / 1024).toFixed(2),
+      lockPath: LOCK_PATH,
+      lockOwner: globalSessionLock ? globalSessionLock.isOwner : false
     },
     whatsapp: {
       connected: isConnected,
-      user: waSocket?.user || null,
       targetGroup: TARGET_GROUP,
       groupJid,
-      wsState: waSocket?.ws?.readyState
+      queueLength: dispatchQueue.length,
+      hourlySentCount: dispatchQueue.getHourlySentCount(),
+      dedupEntries: defaultDedupStore.size
     },
-    recentErrors: messageLog.filter(l => l.type === 'ERROR' || l.type === 'WARN' || l.type === 'FATAL').slice(0, 15)
+    recentErrors: messageLog.filter((l) => l.type === 'ERROR' || l.type === 'WARN' || l.type === 'FATAL').slice(0, 15)
   });
 });
 
 app.post('/api/set-instagram-webhook', requireApiAuth, (req, res) => {
-  const { webhookUrl } = req.body;
-  if (webhookUrl) {
+  const { webhookUrl } = req.body || {};
+  if (webhookUrl && isSafePublicUrl(webhookUrl)) {
     instagramWebhookUrl = webhookUrl;
-    logEntry('INSTAGRAM', `Webhook do Instagram configurado: ${webhookUrl}`);
+    logEntry('INSTAGRAM', 'Webhook do Instagram atualizado.');
     return res.json({ ok: true, webhookUrl });
   }
-  res.status(400).json({ error: 'URL do webhook ausente' });
+  res.status(400).json({ error: 'URL do webhook ausente ou inválida' });
 });
 
-// Endpoint diagnóstico da saúde da sessão do MongoDB
 app.get('/api/auth-debug', requireApiAuth, async (req, res) => {
-  if (!mongoClient) return res.json({ storage: 'local', isConnected });
+  const client = getMongoClient();
+  if (!client) return res.json({ storage: 'local', isConnected });
   try {
-    const coll = mongoClient.db('precosmart').collection('auth_info');
+    const coll = client.db(process.env.MONGO_DB_NAME || 'precosmart').collection('auth_info');
     const totalDocs = await coll.countDocuments();
     const credsDoc = await coll.findOne({ _id: 'creds' });
     const sampleKeys = await coll.find({}, { projection: { _id: 1, updatedAt: 1, encryptedPayload: 1 } }).limit(10).toArray();
@@ -1955,210 +1789,75 @@ app.get('/api/auth-debug', requireApiAuth, async (req, res) => {
       totalDocs,
       hasCreds: !!credsDoc,
       credsHasEncryptedPayload: !!credsDoc?.encryptedPayload,
-      sampleKeys: sampleKeys.map(k => ({
-        id: k._id,
-        isEncrypted: !!k.encryptedPayload,
-        updatedAt: k.updatedAt
-      }))
+      sampleKeys: sampleKeys.map((k) => ({ id: k._id, isEncrypted: !!k.encryptedPayload, updatedAt: k.updatedAt }))
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
-// Endpoint administrativo para resetar a sessão com autenticação obrigatória (Apenas POST)
+// Reset administrativo de sessão (NÃO remove logs/session.lock!)
 app.post('/api/reset-session', requireApiAuth, async (req, res) => {
   try {
     logEntry('AUTH', '⚠️ Reset manual de sessão solicitado via API protegida...');
-    if (mongoClient) {
-      await mongoClient.db('precosmart').collection('auth_info').deleteMany({});
+    const client = getMongoClient();
+    if (client) {
+      await client.db(process.env.MONGO_DB_NAME || 'precosmart').collection('auth_info').deleteMany({});
       logEntry('AUTH', '🗑️ Coleção auth_info apagada do MongoDB com sucesso!');
     }
     if (fs.existsSync(SESSION_DIR)) {
       fs.rmSync(SESSION_DIR, { recursive: true, force: true });
-      logEntry('AUTH', '🗑️ Pasta de sessão local removida!');
+      logEntry('AUTH', '🗑️ Pasta de sessão local removida (trava logs/session.lock preservada)!');
     }
     isConnected = false;
     qrCodeDataUrl = null;
+    reconnectAttempts = 0;
     if (waSocket) {
-      try { waSocket.end(); } catch(e) {}
+      try { waSocket.ev.removeAllListeners(); waSocket.end(); } catch (_) {}
+      waSocket = null;
     }
-    setTimeout(() => {
-      startBot().catch(e => logEntry('FATAL', e.message));
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      connectWhatsApp().catch((e) => logEntry('FATAL', e.message));
     }, 1500);
-    res.json({
-      ok: true,
-      message: 'Sessão resetada com sucesso! Conecte-se novamente via QR Code.'
-    });
+    res.json({ ok: true, message: 'Sessão resetada com sucesso! Conecte-se novamente via QR Code.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.listen(PORT, '0.0.0.0', () => logEntry('SERVER', `Dashboard rodando na porta ${PORT}`));
-
-// ── 🌐 Keep-Alive para Render.com (Impede suspensão automática 24/7) ──────────
+// ── Keep-Alive para Render.com ───────────────────────────────────────────────
 function startKeepAlive() {
-  // So faz sentido quando hospedado no Render (RENDER=true / RENDER_EXTERNAL_URL). Localmente so gera "socket hang up".
-  if (!process.env.RENDER && !process.env.RENDER_EXTERNAL_URL) { logEntry('BOOT', 'Keep-alive desativado (execucao local, fora do Render).'); return; }
+  if (!process.env.RENDER && !process.env.RENDER_EXTERNAL_URL) {
+    logEntry('BOOT', 'Keep-alive desativado (execução local, fora do Render).');
+    return;
+  }
   const externalUrl = process.env.RENDER_EXTERNAL_URL || 'https://precosmart-b8pg.onrender.com';
-  const pingUrl = `${externalUrl.replace(/\/+$/, '')}/api/status`;
-  // Render Free Tier suspende após 15 minutos sem requisição HTTP. Pingamos a cada 4 min:
+  const pingUrl = `${externalUrl.replace(/\/+$/, '')}/api/health`;
   const PING_INTERVAL_MS = 4 * 60 * 1000;
 
-  setInterval(() => {
+  keepAliveTimer = setInterval(() => {
     try {
       const u = new URL(pingUrl);
       const client = u.protocol === 'https:' ? https : http;
-      const req = client.get(pingUrl, {
-        headers: { 'User-Agent': 'PrecoSmart-KeepAlive/2.0' },
-        timeout: 15000
-      }, (res) => {
+      const req = client.get(pingUrl, { headers: { 'User-Agent': 'PrecoSmart-KeepAlive/3.0' }, timeout: 15000 }, (res) => {
         res.resume();
-        if (res.statusCode === 200) {
-          logEntry('KEEPALIVE', 'Auto-ping 200 OK — Render mantido acordado 24/7');
-        } else {
-          logEntry('WARN', `Auto-ping status: ${res.statusCode}`);
-        }
+        if (res.statusCode !== 200) logEntry('WARN', `Auto-ping status: ${res.statusCode}`);
       });
-      req.on('error', (err) => {
-        logEntry('WARN', `Auto-ping falhou: ${err.message}`);
-      });
-      req.on('timeout', () => {
-        req.destroy();
-      });
+      req.on('error', (err) => logEntry('WARN', `Auto-ping falhou: ${err.message}`));
+      req.on('timeout', () => req.destroy());
     } catch (e) {
       logEntry('WARN', `Erro no keep-alive: ${e.message}`);
     }
   }, PING_INTERVAL_MS);
-
+  if (typeof keepAliveTimer.unref === 'function') keepAliveTimer.unref();
   logEntry('BOOT', `Keep-alive ativo: auto-ping a cada 4 min em ${pingUrl}`);
 }
-startKeepAlive();
 
-// ── Baileys WhatsApp ─────────────────────────────────────────────────────────
-async function findGroupJid(sock) {
-  const TARGET_GROUP_JID = process.env.WA_GROUP_JID || '';
-  // Se JID já estiver explicitamente configurado no ambiente, usa diretamente sem sobrecarregar a API
-  if (TARGET_GROUP_JID) {
-    groupJid = TARGET_GROUP_JID;
-    logEntry('GROUP', `Grupo oficial confirmado: "PreçoSmart | Ofertas & Achadinhos 🔥" (${groupJid})`);
-    return;
-  }
-
-  const groups = await sock.groupFetchAllParticipating();
-
-  // 2. Tenta identificar o grupo oficial diretamente pelo link de convite se ainda não estiver no grupo
-  if (GROUP_INVITE_CODE) {
-    try {
-      const inviteInfo = await sock.groupGetInviteInfo(GROUP_INVITE_CODE);
-      if (inviteInfo?.id) {
-        const expectedJid = inviteInfo.id.includes('@g.us') ? inviteInfo.id : `${inviteInfo.id}@g.us`;
-        groupJid = expectedJid;
-        logEntry('GROUP', `🎯 Grupo VIP Oficial identificado via convite: "${inviteInfo.subject}" (${groupJid})`);
-
-        // Se ainda não estiver participando do grupo, entra nele agora
-        if (!groups[groupJid]) {
-          try {
-            await sock.groupAcceptInvite(GROUP_INVITE_CODE);
-            logEntry('GROUP', `✅ Entrou no Grupo VIP Oficial com sucesso!`);
-          } catch (joinErr) {
-            logEntry('WARN', `Aviso ao aceitar convite: ${joinErr.message}`);
-          }
-        }
-        return;
-      }
-    } catch (invErr) {
-      // Ignora silenciosamente se o convite falhar e prossegue para fallbacks
-    }
-  }
-
-  // 3. Fallback por nome
-  const match = Object.values(groups).find((g) => g.subject === TARGET_GROUP || g.subject.toLowerCase().includes('preçosmart') || g.subject === 'PROMOÇÕES');
-  if (match) {
-    groupJid = match.id;
-    logEntry('GROUP', `Grupo encontrado: "${match.subject}" (${groupJid})`);
-    return;
-  }
-
-  // 4. Se ainda não entrou, tenta aceitar o convite
-  if (GROUP_INVITE_CODE) {
-    logEntry('GROUP', `Tentando entrar no grupo via convite...`);
-    try {
-      groupJid = await sock.groupAcceptInvite(GROUP_INVITE_CODE);
-      logEntry('GROUP', `✅ Entrou no grupo com sucesso! JID: ${groupJid}`);
-    } catch (err) {
-      logEntry('ERROR', `Falha ao entrar no grupo via convite: ${err.message}`);
-    }
-  }
-}
-
-/**
- * Envia produto como imagem + legenda. Fallback para texto se a imagem falhar.
- */
-async function sendProductMessage(product, caption) {
-  caption = await shortenLinksInText(caption);
-  const jidsToSend = getTargetJids();
-  
-  if (jidsToSend.length === 0) return;
-
-  for (const targetJid of jidsToSend) {
-    if (!targetJid.endsWith('@g.us')) continue; // NUNCA envia no privado
-
-    let mentions = [];
-    try {
-      // MEGA-ALERTA (Marcação Fantasma) para descontos acima de 40%
-      const discPct = product.history30dAvg ? Math.round((1 - product.quotes[0].pix / product.history30dAvg) * 100) : 0;
-      if (discPct >= 40) {
-        const metadata = await waSocket.groupMetadata(targetJid);
-        mentions = metadata.participants.map(p => p.id);
-        logEntry('MEGA-ALERTA', `Disparando marcação fantasma para ${mentions.length} membros no grupo ${targetJid} (Desconto: ${discPct}%)`);
-      }
-    } catch (e) {
-      logEntry('WARN', 'Erro ao obter participantes para marcação fantasma: ' + e.message);
-    }
-
-    if (product.videoUrl) {
-      try {
-        await waSocket.sendMessage(targetJid, {
-          video:    { url: product.videoUrl },
-          caption:  caption,
-          mimetype: 'video/mp4',
-          mentions: mentions
-        });
-        continue;
-      } catch (vidErr) {
-        logEntry('WARN', `Vídeo oficial falhou no grupo ${targetJid}: ${vidErr.message}`);
-      }
-    }
-
-    if (product.imageUrl) {
-      try {
-        const imgBuf = await prepareWhatsAppImage(product.imageUrl);
-        if (imgBuf) {
-          await waSocket.sendMessage(targetJid, {
-            image:    imgBuf,
-            caption:  caption,
-            mimetype: 'image/jpeg',
-            mentions: mentions
-          });
-          continue;
-        }
-      } catch (imgErr) {
-        logEntry('WARN', `Imagem falhou no grupo ${targetJid}: ${imgErr.message}`);
-      }
-    }
-    
-    try {
-      await waSocket.sendMessage(targetJid, { text: caption, mentions: mentions });
-    } catch (txtErr) {}
-  }
-  
-}
-
-async function sendScheduledOffer(label, productFn) {
-  if (!isAutoPilotActive) {
-    logEntry('SKIP', `[${label}] Envio automático pausado`);
+// ── Agendamentos Diários (config/schedules.json + anti-ban + modo noturno) ───
+function enqueueScheduledOffer(label, productFn) {
+  if (!isAutoPilotActive || isNightQuietHours()) {
+    logEntry('SKIP', `[${label}] Envio automático pausado ou modo noturno ativo`);
     return;
   }
   if (!isConnected || !groupJid) {
@@ -2167,206 +1866,352 @@ async function sendScheduledOffer(label, productFn) {
   }
   try {
     const product = productFn();
+    if (!product) return;
     const caption = buildOfferMessage(product);
-    await sendProductMessage(product, caption);
-    logEntry('SENT', `[${label}] ${product.title}`);
+    enqueueProductOffer(product, caption, { source: `CRON_${label}`, force: false });
+    logEntry('CRON', `[${label}] Enfileirada oferta agendada: ${product.title}`);
   } catch (err) {
     logEntry('ERROR', `[${label}] ${err.message}`);
   }
 }
 
-let cronJobsInitialized = false;
-
 function setupCronJobs() {
-  if (cronJobsInitialized) {
-    return;
-  }
+  if (cronJobsInitialized) return;
   cronJobsInitialized = true;
-  // 09:00 — Resumo matinal (O que esperar do dia)
-  cron.schedule('0 9 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    const jidsToSend = getTargetJids();
-    for (const targetJid of jidsToSend) {
-      try {
-        await waSocket.sendMessage(targetJid, { text: buildMorningMessage() });
-      } catch (err) {}
-    }
-    logEntry('SENT', '[09:00] Resumo matinal enviado');
-  }, { timezone: 'America/Sao_Paulo' });
 
-  // 12:00 — Horário de almoço (Compras rápidas no celular)
-  cron.schedule('0 12 * * *', () => {
-    sendScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
-  }, { timezone: 'America/Sao_Paulo' });
+  const cfg = loadSchedulesConfig();
+  const tz = process.env.TZ || cfg.timezone || 'America/Sao_Paulo';
+  const crons = cfg.dailyCrons || {};
+  const addCron = (expr, fn) => {
+    if (!expr || !cron.validate(expr)) return;
+    scheduledCronTasks.push(cron.schedule(expr, fn, { timezone: tz }));
+  };
 
-  // 15:00 — Achadinhos Shopee Automáticos
-  cron.schedule('0 15 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    try {
-      // Buscar apenas produtos da Shopee no catálogo
-      const fallbackShopee = PRODUCTS.filter(item => item.quotes.some(q => q.store === 'Shopee'));
-      const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
-      if (p) {
-        const caption = buildOfferMessage(p);
-        await sendProductMessage(p, caption);
-        logEntry('SENT', '[15:00] Achadinho Shopee automático enviado');
-      }
-    } catch (err) { logEntry('ERROR', 'Erro no cron Shopee Produto: ' + err.message); }
-  }, { timezone: 'America/Sao_Paulo' });
-
-  // 14:00 — Achadinhos Shopee Automáticos (1 produto por vez com foto)
-  cron.schedule('0 14 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    try {
-      const fallbackShopee = PRODUCTS.filter(item => item.quotes.some(q => q.store === 'Shopee'));
-      const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
-      if (p) {
-        const caption = buildOfferMessage(p);
-        await sendProductMessage(p, caption);
-        logEntry('SENT', '[14:00] Achadinho Shopee automático enviado: ' + p.title);
-      }
-    } catch (err) { logEntry('ERROR', 'Erro no cron Shopee Produto: ' + err.message); }
-  }, { timezone: 'America/Sao_Paulo' });
-
-  // 17:30 — Achadinhos da Vitrine TikTok Shop
-  cron.schedule('30 17 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    try {
-      const showcaseUrl = process.env.TIKTOK_SHOWCASE_URL || 'https://vt.tiktok.com/ZS9f1p5GPeP6Q-SyLby/';
-      const message = buildTikTokShowcaseMessage(showcaseUrl);
-      const targetJids = getTargetJids();
-      for (const targetJid of targetJids) {
-        if (!targetJid.endsWith('@g.us')) continue;
-        await waSocket.sendMessage(targetJid, { text: message });
-      }
-      logEntry('TIKTOK', '[17:30] Vitrine oficial TikTok Shop divulgada no grupo VIP');
-    } catch (err) {
-      logEntry('ERROR', 'Erro no cron Vitrine TikTok: ' + err.message);
-    }
-  }, { timezone: 'America/Sao_Paulo' });
-
-  // 16:00 — Pausa da tarde no trabalho (Equipamentos e produtividade)
-  cron.schedule('0 16 * * *', () => {
-    sendScheduledOffer('16h', () => getProductByCategories(['Notebooks', 'Monitores', 'Periféricos']));
-  }, { timezone: 'America/Sao_Paulo' });
-
-    // 18:00 — Especial de Natal & Amigo Secreto até R$ 50
-  cron.schedule('0 18 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    try {
-      await sendHolidayGiftDeal('CRON-18h');
-    } catch (err) {
-      logEntry('ERROR', 'Erro no cron Especial de Natal: ' + err.message);
-    }
-  }, { timezone: 'America/Sao_Paulo' });
-
-// 19:30 — Chegada em casa / Lazer (TV, Áudio, Entretenimento)
-  cron.schedule('30 19 * * *', () => {
-    sendScheduledOffer('19h30', () => getProductByCategories(['TV & Vídeo', 'Áudio', 'Câmeras & Drones', 'Casa Inteligente', 'Eletrodomésticos']));
-  }, { timezone: 'America/Sao_Paulo' });
-
-  // 20:00 — Resumo Diário (Top 5 Ofertas Mais Clicadas)
-  cron.schedule('0 20 * * *', async () => {
-    if (!isConnected || !isAutoPilotActive) return;
-    const stats = getAnalyticsSummary();
-    if (stats.topLinks.length === 0) return;
-    
-    let msgText = `🔥 *OFERTAS MAIS COMPRADAS HOJE!*\n\n` +
-                  `Muita gente aproveitou essas promoções enquanto você trabalhava. Algumas ainda estão ativas:\n\n`;
-    
-    stats.topLinks.slice(0, 5).forEach((l, i) => {
-      msgText += `${i + 1}. *${l.title}*\n🔗 ${l.shortUrl}\n\n`;
+  // 09:00 — Resumo matinal
+  addCron(crons.morningSummary || '0 9 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: buildMorningMessage(),
+      title: 'Resumo Matinal',
+      source: 'CRON_09h',
+      skipDedup: true
     });
-    
+  });
+
+  // 12:00 — Almoço
+  addCron(crons.lunchOffer || '0 12 * * *', () => {
+    enqueueScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
+  });
+
+  // 14:00 e 15:00 — Achadinhos Shopee
+  const scheduleShopeeSlot = (label) => () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    try {
+      const fallbackShopee = PRODUCTS.filter((item) => item.quotes.some((q) => q.store === 'Shopee'));
+      const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
+      if (p) {
+        enqueueProductOffer(p, buildOfferMessage(p), { source: `CRON_SHOPEE_${label}` });
+      }
+    } catch (err) {
+      logEntry('ERROR', `Erro no cron Shopee ${label}: ${err.message}`);
+    }
+  };
+  addCron(crons.shopee14h || '0 14 * * *', scheduleShopeeSlot('14h'));
+  addCron(crons.shopee15h || '0 15 * * *', scheduleShopeeSlot('15h'));
+
+  // 16:00 — Pausa da tarde
+  addCron(crons.afternoonWork || '0 16 * * *', () => {
+    enqueueScheduledOffer('16h', () => getProductByCategories(['Notebooks', 'Monitores', 'Periféricos']));
+  });
+
+  // 17:30 — Vitrine TikTok Shop
+  addCron(crons.tiktokShowcase || '30 17 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    const showcaseUrl = process.env.TIKTOK_SHOWCASE_URL || 'https://vt.tiktok.com/ZS9f1p5GPeP6Q-SyLby/';
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: buildTikTokShowcaseMessage(showcaseUrl),
+      title: 'Vitrine TikTok Shop',
+      source: 'CRON_17h30_TIKTOK',
+      skipDedup: true
+    });
+  });
+
+  // 18:00 — Especial de Natal / Presentes
+  addCron(crons.holidayGift || '0 18 * * *', async () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    try { await sendHolidayGiftDeal('CRON-18h'); } catch (err) { logEntry('ERROR', 'Erro no cron 18h: ' + err.message); }
+  });
+
+  // 19:30 — Lazer / Casa
+  addCron(crons.eveningLeisure || '30 19 * * *', () => {
+    enqueueScheduledOffer('19h30', () => getProductByCategories(['TV & Vídeo', 'Áudio', 'Câmeras & Drones', 'Casa Inteligente', 'Eletrodomésticos']));
+  });
+
+  // 20:00 — Resumo Diário Top 5
+  addCron(crons.dailyTop5 || '0 20 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    const stats = getAnalyticsSummary();
+    if (!stats.topLinks || stats.topLinks.length === 0) return;
+
+    let msgText = `🔥 *OFERTAS MAIS COMPRADAS HOJE!*\n\nMuita gente aproveitou essas promoções hoje. Algumas ainda estão ativas:\n\n`;
+    stats.topLinks.slice(0, 5).forEach((l, i) => {
+      msgText += `${i + 1}. *${l.title}*\n🔗 ${l.shortUrl || l.targetUrl || ''}\n\n`;
+    });
     msgText += `Amanhã tem mais! Fique de olho no radar. 🎯`;
-    
-    const jidsToSend = getTargetJids();
-    
-    for (const targetJid of jidsToSend) {
-      try {
-        await waSocket.sendMessage(targetJid, { text: msgText });
-      } catch (err) {}
-    }
-    logEntry('SENT', '[20:00] Resumo Top 5 enviado');
-    notifyAdmin('DAILY_REPORT', 'Resumo diário enviado!\n\u2022 Cliques hoje: ' + stats.totalClicks + '\n\u2022 Links ativos: ' + stats.totalLinks).catch(() => {});
-  }, { timezone: 'America/Sao_Paulo' });
 
-  // 22:00 — Gamers e Hardware (Pico de compras tech pesadas)
-  cron.schedule('0 22 * * *', async () => {
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: msgText,
+      title: 'Resumo Top 5 Diário',
+      source: 'CRON_20h_TOP5',
+      skipDedup: true
+    });
+    notifyAdmin('DAILY_REPORT', `Resumo diário enfileirado! Cliques: ${stats.totalClicks} | Links ativos: ${stats.totalLinks}`).catch(() => {});
+  });
+
+  // 22:00 — Gamers e Hardware (AGORA respeita isAutoPilotActive e modo noturno!)
+  addCron(crons.nightGamers || '0 22 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
     const [top] = getTopDeals(1);
-    if (top && top.discPct >= 15 && isConnected) {
-      const caption = buildFlashSaleMessage(top);
-      await sendProductMessage(top, caption);
-      logEntry('FLASH', `[22h] Flash Sale: ${top.title}`);
+    if (top && top.discPct >= 15) {
+      enqueueProductOffer(top, buildFlashSaleMessage(top), { source: 'CRON_22h_FLASH' });
     } else {
-      sendScheduledOffer('22h', () => getProductByCategories(['Games & Consoles', 'Hardware & PC']));
+      enqueueScheduledOffer('22h', () => getProductByCategories(['Games & Consoles', 'Hardware & PC']));
     }
-  }, { timezone: 'America/Sao_Paulo' });
+  });
 
-  // ── AWIN Feed Sync — toda segunda-feira às 04:30 (horário silencioso) ──────
-  // Sincroniza automaticamente preços e imagens via AWIN Product Feed API
-  // e recarrega o catálogo em memória sem precisar reiniciar o bot.
-  cron.schedule('30 4 * * 1', async () => {
+  // Segunda-feira 04:30 — Sync Semanal do Feed AWIN + Hot-Reload seguro via reloadCatalog()
+  addCron(crons.weeklyAwinFeedSync || '30 4 * * 1', async () => {
     if (!process.env.AWIN_FEED_API_KEY) {
       logEntry('FEED_SYNC', 'Pulado: AWIN_FEED_API_KEY não configurada.');
       return;
     }
     logEntry('FEED_SYNC', 'Iniciando sincronização semanal do catálogo AWIN...');
     try {
-      const { execFile } = require('child_process');
-      const syncScript = require('path').join(__dirname, 'scripts/awin_feed_sync.js');
-      const havaianasScript = require('path').join(__dirname, 'scripts/crawl_havaianas.js');
+      const syncScript = path.join(__dirname, 'scripts', 'awin_feed_sync.js');
+      const havaianasScript = path.join(__dirname, 'scripts', 'crawl_havaianas.js');
       await new Promise((resolve) => {
-        execFile(process.execPath, [syncScript], { timeout: 5 * 60 * 1000 }, (err, stdout, stderr) => {
-          if (err) logEntry('FEED_SYNC_WARN', 'Aviso no feed sync: ' + (err.message || ''));
+        execFile(process.execPath, [syncScript], { timeout: 5 * 60 * 1000 }, (err) => {
+          if (err) logEntry('FEED_SYNC_WARN', 'Aviso no feed sync: ' + err.message);
           resolve();
         });
       });
-      await new Promise((resolve) => {
-        execFile(process.execPath, [havaianasScript], { timeout: 3 * 60 * 1000 }, (err) => {
-          if (err) logEntry('FEED_SYNC_WARN', 'Aviso no sync Havaianas: ' + (err.message || ''));
-          resolve();
+      if (fs.existsSync(havaianasScript)) {
+        await new Promise((resolve) => {
+          execFile(process.execPath, [havaianasScript], { timeout: 3 * 60 * 1000 }, (err) => {
+            if (err) logEntry('FEED_SYNC_WARN', 'Aviso no sync Havaianas: ' + err.message);
+            resolve();
+          });
         });
-      });
-      // Recarregar o catálogo em memória sem reiniciar o bot
-      try {
-        const dataPath = require('path').join(__dirname, 'awinDealsData.json');
-        delete require.cache[require.resolve('./awinCatalog')];
-        delete require.cache[dataPath];
-        logEntry('FEED_SYNC', '✅ Catálogo AWIN recarregado em memória com sucesso.');
-        notifyAdmin('FEED_SYNC', '✅ Catálogo AWIN atualizado automaticamente!\nPróximo sync: na próxima segunda às 04:30.').catch(() => {});
-      } catch (reloadErr) {
-        logEntry('FEED_SYNC_WARN', 'Sync OK mas reload falhou — catálogo será atualizado no próximo restart: ' + reloadErr.message);
+      }
+      const reloaded = reloadCatalog();
+      if (reloaded) {
+        logEntry('FEED_SYNC', '✅ Catálogo AWIN recarregado em memória via reloadCatalog().');
+        notifyAdmin('FEED_SYNC', '✅ Catálogo AWIN atualizado e recarregado automaticamente!').catch(() => {});
       }
     } catch (syncErr) {
       logEntry('FEED_SYNC_ERROR', 'Falha na sincronização semanal: ' + syncErr.message);
       notifyAdmin('FEED_SYNC_ERROR', '⚠️ Falha no sync AWIN: ' + syncErr.message).catch(() => {});
     }
-  }, { timezone: 'America/Sao_Paulo' });
+  });
 
-  logEntry('CRON', 'Horários ativos: 09h • 12h • 16h • 19:30 • 20h (Top 5) • 22h • Feed AWIN (seg 04:30)');
+  logEntry('CRON', `Agendamentos carregados de config/schedules.json (${scheduledCronTasks.length} jobs ativos, tz=${tz})`);
 }
 
-const { MongoClient } = require('mongodb');
-const { useMongoDBAuthState } = require('./mongoAuth');
+// ── Baileys WhatsApp ─────────────────────────────────────────────────────────
+async function findGroupJid(sock) {
+  const targetEnv = (process.env.WA_GROUP_JID || '').trim();
+  if (targetEnv) {
+    groupJid = targetEnv.split(',')[0].trim();
+    logEntry('GROUP', `Grupo oficial confirmado via env: (${groupJid})`);
+    return;
+  }
 
-const { processMessageText, extractProductKeyword, extractCanonicalId, fetchOgImage, isCompetitorUrl } = require('./mirror');
+  const groups = await sock.groupFetchAllParticipating();
 
-const SOURCE_INVITE_CODES = process.env.SOURCE_INVITE_CODES
-  ? process.env.SOURCE_INVITE_CODES.split(',').map((s) => s.trim()).filter(Boolean)
-  : [];
-let sourceGroupJids = (process.env.SOURCE_GROUP_JIDS || '120363400174291332@g.us,120363401387826946@g.us').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
-let reconnectTimer = null;
-let groupsSynced = false;
-let tgListenerStarted = false;
-let initialDispatchDone = false;
+  if (GROUP_INVITE_CODE) {
+    try {
+      const inviteInfo = await sock.groupGetInviteInfo(GROUP_INVITE_CODE);
+      if (inviteInfo?.id) {
+        const expectedJid = inviteInfo.id.includes('@g.us') ? inviteInfo.id : `${inviteInfo.id}@g.us`;
+        groupJid = expectedJid;
+        logEntry('GROUP', `🎯 Grupo VIP identificado via convite: "${inviteInfo.subject}" (${groupJid})`);
+        if (!groups[groupJid]) {
+          try { await sock.groupAcceptInvite(GROUP_INVITE_CODE); } catch (_) {}
+        }
+        return;
+      }
+    } catch (_) {}
+  }
 
-async function startBot() {
+  const match = Object.values(groups).find((g) => g.subject === TARGET_GROUP || g.subject.toLowerCase().includes('preçosmart'));
+  if (match) {
+    groupJid = match.id;
+    logEntry('GROUP', `Grupo encontrado: "${match.subject}" (${groupJid})`);
+    return;
+  }
+
+  if (GROUP_INVITE_CODE) {
+    try {
+      groupJid = await sock.groupAcceptInvite(GROUP_INVITE_CODE);
+      logEntry('GROUP', `✅ Entrou no grupo via convite! JID: ${groupJid}`);
+    } catch (err) {
+      logEntry('ERROR', `Falha ao entrar no grupo via convite: ${err.message}`);
+    }
+  }
+}
+
+async function handleIncomingMessage(sock, msg) {
+  if (!msg?.message) return;
+
+  const remoteJid = msg.key.remoteJid || '';
+  const explicitSourceList = (process.env.SOURCE_GROUP_JIDS || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
+  if ((remoteJid.endsWith('@newsletter') && !explicitSourceList.includes(remoteJid)) || remoteJid === 'status@broadcast') {
+    return;
+  }
+
+  const senderJid = msg.key.participant || remoteJid;
+  const isGroup = remoteJid.endsWith('@g.us');
+
+  const text = (
+    msg.message.conversation ||
+    msg.message.extendedTextMessage?.text ||
+    msg.message.imageMessage?.caption ||
+    msg.message.videoMessage?.caption ||
+    ''
+  ).trim();
+
+  if (text) {
+    logEntry('MSG_RECV', `[${isGroup ? 'GRUPO' : 'PRIVADO'}] de: ${senderJid} (fromMe: ${!!msg.key.fromMe}) text: "${text.substring(0, 45)}"`);
+  }
+
+  if (msg.key.fromMe) return;
+
+  const vipGroups = getTargetJids();
+  if (vipGroups.includes(remoteJid)) {
+    // Moderação anti-link no grupo VIP
+    const rawOwners = process.env.OWNER_NUMBER || '';
+    const ownerList = rawOwners.split(/[,;\s]+/).map((n) => n.replace(/[^0-9]/g, '')).filter(Boolean);
+    const senderPhoneLocal = (msg.key.participant || remoteJid).replace(/[^0-9]/g, '');
+    const isSenderAuthorized = Boolean(
+      ownerList.length > 0 && ownerList.some((owner) => {
+        if (!owner || !senderPhoneLocal) return false;
+        return senderPhoneLocal === owner || (owner.length >= 10 && senderPhoneLocal.endsWith(owner));
+      })
+    );
+
+    if (!isSenderAuthorized) {
+      const msgText = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').trim();
+      if (/https?:\/\//i.test(msgText)) {
+        try {
+          const processedText = await processMessageText(msgText);
+          if (processedText && processedText.trim() && /https?:\/\//i.test(processedText)) {
+            let replyMsg = `🛒 *Link processado pelo PreçoSmart!*\n\nComprando por esse link você apoia o grupo e garante os melhores preços.\n\n🔗 ${processedText.trim()}`;
+            if (replyMsg.length > 600) {
+              replyMsg = `🔗 *PreçoSmart* • Link com afiliado:\n${processedText.trim()}`;
+            }
+            await waSocket.sendMessage(remoteJid, { text: replyMsg, quoted: msg });
+            logEntry('AFFILIATE', `Link de membro convertido com afiliado no grupo VIP: ${senderPhoneLocal}`);
+          } else {
+            await waSocket.sendMessage(remoteJid, { delete: msg.key });
+            await waSocket.sendMessage(remoteJid, {
+              text: '⚠️ Links externos não são permitidos. Apenas ofertas de lojas parceiras são aceitas!'
+            });
+            logEntry('MOD', `Link não-parceiro deletado do grupo VIP: ${senderPhoneLocal}`);
+          }
+        } catch (affiliateErr) {
+          try { await waSocket.sendMessage(remoteJid, { delete: msg.key }); } catch (_) {}
+          logEntry('WARN', `Erro ao moderar link do membro: ${affiliateErr.message}`);
+        }
+      }
+    }
+    return;
+  }
+
+  // Ingestão de grupos/canais fonte e canal oficial da Nike
+  const nikeGroupJids = [
+    '120363400174291332@g.us',
+    '120363401387826946@g.us',
+    ...(process.env.NIKE_GROUP_JIDS || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean)
+  ];
+  const isFromNikeSource = nikeGroupJids.includes(remoteJid);
+
+  if (!sourceGroupJids.includes(remoteJid) && !isFromNikeSource) return;
+  if (!isAutoPilotActive) return;
+
+  try {
+    let rawIncoming = text;
+    if (isFromNikeSource && rawIncoming && !/https?:\/\//i.test(rawIncoming)) {
+      if (/cupom|desconto|off|promoc|promoção|snkrs|oferta|black friday|frete|curadoria|flash|liquida/i.test(rawIncoming)) {
+        rawIncoming += '\n\n👉 *Compre no site oficial Nike:* https://www.nike.com.br';
+      }
+    }
+
+    if (!rawIncoming || !/https?:\/\//i.test(rawIncoming)) return;
+
+    const newText = await processMessageText(rawIncoming);
+    if (!newText || !newText.trim()) return;
+
+    const productKeyword = extractProductKeyword(rawIncoming);
+    const allUrls = `${rawIncoming} ${newText}`.match(/(https?:\/\/[^\s]+)/g) || [];
+    const canonicalIds = allUrls.map(extractCanonicalId).filter(Boolean);
+
+    // Pré-checagem de duplicidade (o registro definitivo ocorre só após entrega real na fila!)
+    if (defaultDedupStore.isDuplicate({ canonicalIds, keyword: productKeyword, rawText: rawIncoming })) {
+      logEntry('SKIP', `Anti-Duplicação: oferta já postada ignorada [${productKeyword || 'Produto'}]`);
+      return;
+    }
+
+    let mediaType = 'text';
+    let buffer = null;
+    if (msg.message.imageMessage) {
+      mediaType = 'image';
+      const stream = await downloadContentFromMessage(msg.message.imageMessage, 'image');
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      buffer = Buffer.concat(chunks);
+    } else if (msg.message.videoMessage) {
+      mediaType = 'video';
+      const stream = await downloadContentFromMessage(msg.message.videoMessage, 'video');
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      buffer = Buffer.concat(chunks);
+    }
+
+    const r = dispatchQueue.enqueue({
+      type: mediaType,
+      buffer,
+      text: newText,
+      title: productKeyword || 'Oferta Espelhada',
+      canonicalIds,
+      keyword: productKeyword,
+      source: isFromNikeSource ? 'NIKE_MONITOR' : 'MIRROR'
+    }, { priority: isFromNikeSource });
+
+    if (r.accepted) {
+      logEntry(isFromNikeSource ? 'NIKE_MONITOR' : 'QUEUE', `Oferta enfileirada na posição #${r.position} [${productKeyword || 'Oferta'}]`);
+    }
+  } catch (err) {
+    logEntry('DEAL', 'Erro ao processar oferta recebida: ' + err.message);
+  }
+}
+
+async function connectWhatsApp() {
+  if (isShuttingDown) return;
+
+  if (!globalSessionLock || !globalSessionLock.isOwner) {
+    logEntry('FATAL', '[SESSION-LOCK] Perda de propriedade da trava exclusiva — abortando conexão Baileys.');
+    await gracefulShutdown('lost_session_lock', 1);
+    return;
+  }
+
   if (waSocket) {
     try {
       waSocket.ev.removeAllListeners();
       waSocket.end();
-    } catch (e) {}
+    } catch (_) {}
     waSocket = null;
   }
 
@@ -2374,26 +2219,23 @@ async function startBot() {
 
   if (process.env.MONGO_URI) {
     try {
-      if (!mongoClient) {
-        logEntry('BOOT', 'Conectando ao MongoDB...');
-        mongoClient = new MongoClient(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 });
-        await mongoClient.connect();
+      const mongoReady = await initDatabase();
+      const client = getMongoClient();
+      if (!mongoReady || !client) {
+        throw new Error('MongoDB indisponível no initDatabase()');
       }
-      const collection = mongoClient.db('precosmart').collection('auth_info');
+      const collection = client.db(process.env.MONGO_DB_NAME || 'precosmart').collection('auth_info');
       const auth = await useMongoDBAuthState(collection);
       state = auth.state;
       saveCreds = auth.saveCreds;
-      logEntry('BOOT', 'Sessão carregada do MongoDB com sucesso!');
+      logEntry('BOOT', 'Sessão carregada do MongoDB singleton com sucesso!');
 
-      // Restaura analytics e alertas persistidos no MongoDB
       try {
-        const { initAnalytics } = require('./analytics');
-        const { initAlerts } = require('./alerts');
         await initAnalytics();
         await initAlerts();
-        logEntry('BOOT', '✅ Analytics e alertas restaurados do MongoDB — zero perda de dados entre deploys');
+        logEntry('BOOT', '✅ Analytics e alertas restaurados do MongoDB.');
       } catch (storeErr) {
-        logEntry('WARN', 'Stores MongoDB: usando fallback local — ' + storeErr.message);
+        logEntry('WARN', 'Stores MongoDB: fallback local — ' + storeErr.message);
       }
     } catch (dbErr) {
       logEntry('FATAL', 'Falha ao conectar no MongoDB. Usando fallback local: ' + dbErr.message);
@@ -2403,20 +2245,29 @@ async function startBot() {
       saveCreds = auth.saveCreds;
     }
   } else {
-    logEntry('BOOT', 'Atenção: Rodando com sessão local (arquivos). QR Code será resetado em reboots.');
+    logEntry('BOOT', 'Operando com sessão local em disco (logs/session.lock protegido).');
     if (!fs.existsSync(SESSION_DIR)) fs.mkdirSync(SESSION_DIR, { recursive: true });
     const auth = await useMultiFileAuthState(SESSION_DIR);
     state = auth.state;
     saveCreds = auth.saveCreds;
   }
 
-  const { version } = await fetchLatestBaileysVersion();
+  // Protege contra queda de internet/GitHub no fetchLatestBaileysVersion
+  let version = FALLBACK_WA_VERSION;
+  try {
+    const fetched = await fetchLatestBaileysVersion();
+    if (fetched && Array.isArray(fetched.version)) {
+      version = fetched.version;
+    }
+  } catch (verErr) {
+    logEntry('WARN', `fetchLatestBaileysVersion falhou (${verErr.message}) — usando versão fallback ${FALLBACK_WA_VERSION.join('.')}`);
+  }
 
   const sock = makeWASocket({
     version,
-    auth:         state,
-    logger:       pino({ level: 'warn' }),
-    browser:      ['Ubuntu', 'Chrome', '22.04.4'],
+    auth: state,
+    logger: pino({ level: 'warn' }),
+    browser: ['Ubuntu', 'Chrome', '22.04.4'],
     syncFullHistory: false,
     connectTimeoutMs: 60000,
     defaultQueryTimeoutMs: 60000,
@@ -2427,21 +2278,18 @@ async function startBot() {
     },
     cachedGroupMetadata: async (jid) => {
       const cached = groupMetadataCache.get(jid);
-      if (cached && (Date.now() - cached.timestamp < 15 * 60 * 1000)) {
-        return cached.meta;
-      }
+      if (cached) return cached;
       try {
         const meta = await sock.groupMetadata(jid);
-        groupMetadataCache.set(jid, { meta, timestamp: Date.now() });
+        groupMetadataCache.set(jid, meta);
         return meta;
-      } catch (e) {
-        return cached?.meta || undefined;
+      } catch (_) {
+        return undefined;
       }
     }
   });
 
   waSocket = sock;
-
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('messages.update', (updates) => {
@@ -2453,492 +2301,303 @@ async function startBot() {
   });
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (isShuttingDown) return;
+
     if (qr) {
       qrCodeDataUrl = await QRCode.toDataURL(qr);
-      isConnected   = false;
-      logEntry('QR', 'Novo QR Code gerado! Abra ' + 'http://localhost:' + PORT + '/qr' + ' no navegador para escanear.');
+      isConnected = false;
+      logEntry('QR', `Novo QR Code gerado! Acesse http://localhost:${PORT}/qr para escanear.`);
       notifyAdmin('QR_READY', 'Novo QR Code gerado! Acesse o painel para escanear.').catch(() => {});
       try {
         const terminalQr = await QRCode.toString(qr, { type: 'terminal', small: true });
         console.log('\n📲 ESCANEIE O QR CODE ABAIXO COM SEU WHATSAPP (Aparelhos Conectados):\n');
         console.log(terminalQr);
-        console.log('\nOu acesse no navegador: ' + 'http://localhost:' + PORT + '/qr' + '\n');
-      } catch (tQrErr) {
-        console.log('Acesse ' + 'http://localhost:' + PORT + '/qr' + ' no navegador para escanear.');
-      }
+      } catch (_) {}
     }
 
     if (connection === 'open') {
-      isConnected   = true;
+      isConnected = true;
       qrCodeDataUrl = null;
+      reconnectAttempts = 0;
       logEntry('CONNECTED', 'WhatsApp conectado com sucesso!');
-      setTimeout(triggerDealQueueWorker, 3000); // flush pending queue
       await findGroupJid(sock);
-      notifyAdmin('CONNECTED', 'Bot WhatsApp conectado! Grupo: ' + (groupJid || 'buscando...')).catch(() => {});
+      notifyAdmin('CONNECTED', `Bot WhatsApp conectado! Grupo: ${groupJid || 'buscando...'}`).catch(() => {});
 
+      setTimeout(() => dispatchQueue.trigger(), 3000);
 
-      // 🚀 Disparo inicial único de oferta no Grupo VIP 15 segundos após conectar
-      // Sincronização automática inicial do Pechinchou 45 segundos após conectar
-      setTimeout(() => {
-        if (isConnected && !isNightQuietHours()) {
-          autoUpdatePechinchouDeals({ force: false });
-        }
-      }, 45000);
+      // Varredura inicial única do Pechinchou (nunca empilha em reconexões!)
+      if (!initialPechinchouDone) {
+        initialPechinchouDone = true;
+        setTimeout(() => {
+          if (isConnected && !isNightQuietHours() && !isShuttingDown) {
+            autoUpdatePechinchouDeals({ force: false }).catch(() => {});
+          }
+        }, 45000);
+      }
 
       if (!initialDispatchDone) {
         initialDispatchDone = true;
-        setTimeout(async () => {
-          if (isConnected && !isNightQuietHours()) {
-            logEntry('BOOT', '🚀 Disparo inicial de oferta oficial após conexão estabelecida...');
-            try {
-              await dispatchNextAwinRotation({ force: false });
-            } catch (initErr) {
-              logEntry('WARN', 'Erro no disparo inicial de oferta: ' + initErr.message);
-            }
+        setTimeout(() => {
+          if (isConnected && !isNightQuietHours() && !isShuttingDown) {
+            logEntry('BOOT', '🚀 Enfileiramento inicial pós-conexão...');
+            dispatchNextAwinRotation({ force: false }).catch((err) => logEntry('WARN', 'Erro no disparo inicial: ' + err.message));
           }
         }, 15000);
       }
 
-      // Respeita horário de silêncio (23:30 às 07:30 de Brasília) e evita disparos automáticos indevidos ao conectar
-
-      // Carrega canais de ofertas de forma suave com atraso para evitar rate-overlimit
       if (!groupsSynced) {
         groupsSynced = true;
         setTimeout(async () => {
           try {
-            if (!isConnected || !sock) return;
+            if (!isConnected || !sock || isShuttingDown) return;
             const participating = await sock.groupFetchAllParticipating();
-          const promoKeywords = [
-            'oferta', 'promo', 'promocao', 'promoção', 'desconto', 'achado', 'achadinho', 
-            'garimpo', 'barato', 'cupom', 'vip', 'radar', 'afiliado', 'afiliados', 'nike', 
-            'comunidade', 'parceiro', 'avisos'
-          ];
-          const explicitSources = (process.env.SOURCE_GROUP_JIDS || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
+            const promoKeywords = [
+              'oferta', 'promo', 'promocao', 'promoção', 'desconto', 'achado', 'achadinho',
+              'garimpo', 'barato', 'cupom', 'vip', 'radar', 'afiliado', 'afiliados', 'nike',
+              'comunidade', 'parceiro', 'avisos'
+            ];
+            const explicitSources = (process.env.SOURCE_GROUP_JIDS || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
 
-          sourceGroupJids = Object.values(participating)
-            .filter((g) => {
-              if (!g?.id || g.id === groupJid) return false;
-              if (explicitSources.includes(g.id)) return true;
-              const sub = (g.subject || '').toLowerCase();
-              return promoKeywords.some((kw) => sub.includes(kw));
-            })
-            .map((g) => g.id);
+            sourceGroupJids = Object.values(participating)
+              .filter((g) => {
+                if (!g?.id || g.id === groupJid) return false;
+                if (explicitSources.includes(g.id)) return true;
+                const sub = (g.subject || '').toLowerCase();
+                return promoKeywords.some((kw) => sub.includes(kw));
+              })
+              .map((g) => g.id);
 
-          logEntry('GROUP', `Fontes de ofertas sincronizadas (${sourceGroupJids.length} canais com foco em promoções)`);
-          for (const code of SOURCE_INVITE_CODES) {
-            try {
-              const jid = await sock.groupAcceptInvite(code);
-              if (jid && !sourceGroupJids.includes(jid) && jid !== groupJid) {
-                sourceGroupJids.push(jid);
-                logEntry('GROUP', '✅ Novo canal conectado: ' + jid);
-              }
-            } catch (err) {}
+            logEntry('GROUP', `Fontes sincronizadas (${sourceGroupJids.length} canais de ofertas)`);
+            for (const code of SOURCE_INVITE_CODES) {
+              try {
+                const jid = await sock.groupAcceptInvite(code);
+                if (jid && !sourceGroupJids.includes(jid) && jid !== groupJid) {
+                  sourceGroupJids.push(jid);
+                }
+              } catch (_) {}
+            }
+          } catch (gErr) {
+            logEntry('WARN', 'Aviso ao mapear canais dinamicamente: ' + gErr.message);
           }
-        } catch (gErr) {
-          logEntry('WARN', 'Aviso ao mapear canais dinamicamente: ' + gErr.message);
-        }
-      }, 60000);
-    }
+        }, 60000);
+      }
 
       setupCronJobs();
-
-      // Teste de 30 minutos mantido sob demanda via /api/start-holiday-test
-
     }
 
     if (connection === 'close') {
       isConnected = false;
-      groupJid    = null;
+      groupJid = null;
       try {
         if (waSocket) {
           waSocket.ev.removeAllListeners();
           waSocket.end();
           waSocket = null;
         }
-      } catch (cleanupErr) {}
-      const code  = lastDisconnect?.error?.output?.statusCode;
+      } catch (_) {}
+
+      const code = lastDisconnect?.error?.output?.statusCode;
       const isLoggedOut = code === DisconnectReason.loggedOut;
-      logEntry('DISCONNECTED', `Desconectado (código ${code}). LoggedOut: ${isLoggedOut}`);
-      notifyAdmin('DISCONNECTED', 'Bot desconectado! Código: ' + code).catch(() => {});
+      const isConflict440 = code === DisconnectReason.connectionReplaced || code === 440;
+
+      logEntry('DISCONNECTED', `Desconectado (código ${code}). LoggedOut: ${isLoggedOut} | Conflict440: ${isConflict440}`);
+      notifyAdmin('DISCONNECTED', `Bot desconectado! Código: ${code}`).catch(() => {});
+
+      if (isConflict440) {
+        logEntry('FATAL', '[CONFLICT 440] Sessão substituída por outra conexão! Parando reconexão automática para evitar guerra de sessões.');
+        notifyAdmin('CONFLICT_440', 'CRÍTICO: Conflito 440 detectado! Encerrando instância para supervisão segura.').catch(() => {});
+        await gracefulShutdown('conflict_440', 2);
+        return;
+      }
+
       if (isLoggedOut) {
         try {
           fs.rmSync(SESSION_DIR, { recursive: true, force: true });
-          // Limpa sessão corrompida do MongoDB para evitar loop infinito de 401
-          if (mongoClient) {
-            await mongoClient.db('precosmart').collection('auth_info').deleteMany({});
-            logEntry('BOOT', 'Sessão limpa do MongoDB e pasta local após logout 401. Gerando novo QR Code...');
-          } else {
-            logEntry('BOOT', 'Pasta session limpa após logout 401. Gerando novo QR Code...');
+          const client = getMongoClient();
+          if (client) {
+            await client.db(process.env.MONGO_DB_NAME || 'precosmart').collection('auth_info').deleteMany({});
           }
-        } catch(e) {
-          logEntry('WARN', 'Erro ao limpar sessão: ' + e.message);
+          logEntry('BOOT', 'Sessão expirada (401) limpa com segurança (logs/session.lock mantido). Gerando novo QR Code...');
+        } catch (e) {
+          logEntry('WARN', 'Erro ao limpar sessão após 401: ' + e.message);
         }
+        reconnectAttempts = 0;
         if (reconnectTimer) clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(startBot, 2000);
-      } else {
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(startBot, 5000);
+        reconnectTimer = setTimeout(() => {
+          connectWhatsApp().catch((e) => logEntry('FATAL', e.message));
+        }, 3000);
+        return;
       }
+
+      // Reconexão com backoff exponencial + jitter (5s -> 10s -> 20s -> 40s -> 80s -> 120s)
+      reconnectAttempts++;
+      const baseDelay = Math.min(120000, 5000 * Math.pow(2, Math.min(reconnectAttempts - 1, 5)));
+      const jitter = Math.floor(Math.random() * 3000);
+      const waitMs = baseDelay + jitter;
+      logEntry('RECONNECT', `Reagendando reconexão #${reconnectAttempts} em ${Math.round(waitMs / 1000)}s...`);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        connectWhatsApp().catch((e) => logEntry('FATAL', e.message));
+      }, waitMs);
     }
   });
 
-  // ── Worker da Fila Anti-Flood ──────────────────────────────────────────────
-  globalQueueWorker = runDealQueueWorker;
-  async function runDealQueueWorker() {
-    if (isWorkerActive) return;
-    isWorkerActive = true;
-    try {
-
-    while (dealQueue.length > 0) {
-      // Se estiver no Horário de Silêncio Noturno (23:30 às 07:30 de Brasília), não acorda ninguém
-      if (isNightQuietHours() && !dealQueue[0]?.force) {
-        logEntry('NIGHT', `🌙 Modo Noturno Ativo (23:30 - 07:30): envios pausados para proteger os membros (Fila: ${dealQueue.length})`);
-        await new Promise((r) => setTimeout(r, 10 * 60 * 1000)); // Dorme por 10 min e reavalia
-        continue;
-      }
-
-      const now = Date.now();
-      const elapsed = now - lastDealSentAt;
-
-      // Se enviou uma oferta recentemente, aguarda o intervalo anti-flood
-      if (lastDealSentAt > 0 && elapsed < ANTI_FLOOD_DELAY_MS) {
-        const waitMs = ANTI_FLOOD_DELAY_MS - elapsed;
-        logEntry('QUEUE', `Anti-Flood: aguardando ${Math.ceil(waitMs / 1000)}s antes de postar a próxima oferta (Fila: ${dealQueue.length})`);
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-
-      // Protege contra descarte: se desconectado, pausa e aguarda reconexão
-      if (!isConnected || !waSocket) {
-        logEntry('QUEUE', 'WhatsApp em reconexão. Aguardando 5s para postar oferta (Fila: ' + dealQueue.length + ')...');
-        await new Promise((r) => setTimeout(r, 5000));
-        continue;
-      }
-
-      const deal = dealQueue.shift();
-      if (!deal) continue;
-
-      // Salvaguarda Universal: Bloqueia disparo se contiver link concorrente residual
-      if (deal.text && isCompetitorUrl(deal.text)) {
-        logEntry('WARN', 'Bloqueado disparo de oferta com link de grupo/canal concorrente residual na fila!');
-        continue;
-      }
-
-      const jidsToSend = getTargetJids();
-
-      if (jidsToSend.length === 0) {
-        logEntry('WARN', 'Nenhum grupo VIP configurado para envio.');
-        continue;
-      }
-
-      try {
-        // 📸 Garante que a oferta seja enviada com a foto oficial do produto em ALTA DEFINIÇÃO
-        let imgPayload = null;
-        if (deal.buffer) {
-          imgPayload = await prepareWhatsAppImage(deal.buffer);
-        } else if (deal.imageUrl) {
-          const hdUrl = upgradeToHdImage(deal.imageUrl);
-          if (hdUrl) {
-            deal.imageUrl = hdUrl;
-            imgPayload = await prepareWhatsAppImage(hdUrl);
-          }
-        }
-        
-        if (!imgPayload && deal.text) {
-          const urlMatch = deal.text.match(/(https?:\/\/[^\s]+)/);
-          if (urlMatch) {
-            try {
-              const ogImg = await fetchOgImage(urlMatch[1]);
-              if (ogImg) {
-                const hdOgImg = upgradeToHdImage(ogImg);
-                if (hdOgImg) {
-                  deal.imageUrl = hdOgImg;
-                  imgPayload = await prepareWhatsAppImage(hdOgImg);
-                  if (imgPayload) {
-                    logEntry('IMG', `Foto oficial HD extraída do produto: ${hdOgImg.substring(0, 60)}...`);
-                  }
-                }
-              }
-            } catch (ogErr) {}
-          }
-        }
-
-        // Suporta tanto deal.text quanto deal.caption
-        const rawText = deal.text || deal.caption || '';
-        if (!rawText.trim()) {
-          logEntry('MIRROR', '⚠️ Oferta descartada: texto vazio.');
-          continue;
-        }
-
-        deal.text = await shortenLinksInText(rawText);
-        for (const targetJid of jidsToSend) {
-          if (!targetJid.endsWith('@g.us')) continue; // NUNCA envia no privado
-          try {
-            if (deal.type === 'video' && deal.buffer) {
-              await waSocket.sendMessage(targetJid, { video: deal.buffer, caption: deal.text });
-            } else if (imgPayload) {
-              await waSocket.sendMessage(targetJid, { image: imgPayload, mimetype: 'image/jpeg', caption: deal.text });
-            } else {
-              await waSocket.sendMessage(targetJid, { text: deal.text });
-            }
-          } catch (sendErr) {
-             logEntry('WARN', `Falha ao enviar imagem no grupo ${targetJid}, tentando apenas texto: ${sendErr.message}`);
-             try {
-               await waSocket.sendMessage(targetJid, { text: deal.text });
-             } catch (textErr) {
-               logEntry('ERROR', `Erro ao postar texto no grupo ${targetJid}: ${textErr.message}`);
-             }
-          }
-        }
-        logEntry('MIRROR', `Oferta postada via Anti-Flood para ${jidsToSend.length} grupo(s)! Restam na fila: ${dealQueue.length}`);
-        lastDealSentAt = Date.now();
-
-        // 🔔 Log de alertas monitorados (envio privado suspenso para respeitar privacidade total)
-        try {
-          const matchedAlerts = checkMatchingAlerts(deal.text);
-          for (const m of matchedAlerts) {
-            logEntry('ALERT_MATCH', `Alerta de "${m.query}" acionado no radar (privado desativado por privacidade)`);
-          }
-        } catch (alertErr) {
-          logEntry('WARN', 'Falha ao notificar alertas: ' + alertErr.message);
-        }
-      } catch (err) {
-        logEntry('ERROR', 'Falha ao enviar oferta da fila: ' + err.message);
-      }
-    }
-
-    } finally {
-      isWorkerActive = false;
-    }
-  }
-
   sock.ev.on('group-participants.update', async (update) => {
-    // Only process if it's the target VIP group
     const jidsToSend = getTargetJids();
-    
     if (!jidsToSend.includes(update.id)) return;
-
     if (update.action === 'add') {
       try {
-        const welcomeMsg = `👋 Bem-vindo(a) ao *PreçoSmart Ofertas*! 🔥\n` +
-          `Acompanhe aqui os melhores descontos, cupons e achadinhos da internet em tempo real! 🛒`;
+        const welcomeMsg = `👋 Bem-vindo(a) ao *PreçoSmart Ofertas*! 🔥\nAcompanhe aqui os melhores descontos, cupons e achadinhos em tempo real! 🛒`;
         await waSocket.sendMessage(update.id, { text: welcomeMsg, mentions: update.participants });
-        logEntry('WELCOME', `Boas-vindas enviadas no grupo VIP`);
+        logEntry('WELCOME', 'Boas-vindas enviadas no grupo VIP');
       } catch (err) {
         logEntry('WARN', `Falha ao dar boas-vindas no grupo VIP: ${err.message}`);
       }
     }
   });
 
+  // Processa TODAS as mensagens do lote (corrige descarte de messages[1..N])
   sock.ev.on('messages.upsert', async ({ messages }) => {
+    if (!Array.isArray(messages) || messages.length === 0) return;
     for (const m of messages) {
       if (m?.key?.id && m?.message) {
         messageStore.set(m.key.id, m);
-        if (messageStore.size > 1000) {
-          const first = messageStore.keys().next().value;
-          messageStore.delete(first);
-        }
       }
     }
-    const msg = messages[0];
-    if (!msg?.message) return;
-
-    const remoteJid = msg.key.remoteJid || '';
-    // Ignora canais de transmissão do WhatsApp (newsletters) e status para manter os logs limpos
-    const explicitSourceList = (process.env.SOURCE_GROUP_JIDS || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
-    if ((remoteJid.endsWith('@newsletter') && !explicitSourceList.includes(remoteJid)) || remoteJid === 'status@broadcast') return;
-
-    const senderJid = msg.key.participant || remoteJid;
-    const isGroup = remoteJid.endsWith('@g.us');
-
-    const text = (
-      msg.message.conversation ||
-      msg.message.extendedTextMessage?.text ||
-      msg.message.imageMessage?.caption ||
-      msg.message.videoMessage?.caption ||
-      ''
-    ).trim();
-
-    if (text) {
-      logEntry('MSG_RECV', `[${isGroup ? 'GRUPO' : 'PRIVADO'}] de: ${senderJid} (fromMe: ${!!msg.key.fromMe}) text: "${text.substring(0, 45)}"`);
-    }
-
-    // 🛡️ BLINDAGEM TOTAL DE PRIVACIDADE:
-    // O robô NUNCA responde conversas comuns, áudios ou fotos em conversas particulares.
-    // Ignora 100% de conversas pessoais para não atrapalhar conversas do usuário.
-    // Comandos de texto via WhatsApp foram 100% DESATIVADOS.
-    // O bot opera 100% silencioso/autônomo em segundo plano.
-
-    function extractCleanPhone(jid) {
-      if (!jid) return '';
-      const part = String(jid).split('@')[0];
-      const noDevice = part.split(':')[0];
-      return noDevice.replace(/[^0-9]/g, '');
-    }
-
-    let cleanReplyJid = remoteJid;
-    if (remoteJid.includes('@s.whatsapp.net')) {
-      cleanReplyJid = remoteJid.split(':')[0].replace(/@.+/, '') + '@s.whatsapp.net';
-    }
-
-    async function replyToUser(content) {
+    for (const msg of messages) {
       try {
-        const payload = typeof content === 'string' ? { text: content } : content;
-        const target = (msg.key.fromMe && !isGroup && groupJid) ? groupJid : (cleanReplyJid || remoteJid);
-        const res = await waSocket.sendMessage(target, payload);
-        if (res?.key?.id && res?.message) messageStore.set(res.key.id, res);
-        logEntry('CMD_SENT', `Resposta enviada para ${target}`);
-      } catch (replyErr) {
-        logEntry('CMD_ERR', `Erro ao responder para ${cleanReplyJid || remoteJid}: ${replyErr.message}`);
+        await handleIncomingMessage(sock, msg);
+      } catch (err) {
+        logEntry('WARN', `Erro ao processar mensagem recebida: ${err.message}`);
       }
-    }
-
-    // ── 👑 COMANDOS DE WHATSAPP DESATIVADOS ──
-    // O bot não responde a nenhum comando de texto (!ajuda, !status, !alerta, !lojas, etc.).
-
-    if (msg.key.fromMe) return;
-
-    // NUNCA ingere ou responde mensagens comuns do próprio grupo VIP de destino
-    const envJids = (process.env.WA_GROUP_JID || '').split(',').map(x => x.trim()).filter(Boolean);
-    const vipGroups = envJids.length > 0 ? envJids : (groupJid ? [groupJid] : []);
-
-    if (vipGroups.includes(msg.key.remoteJid)) {
-      // 🛡️ MODERAÇÃO ANTI-LINK (Leão de Chácara)
-      const rawOwners = process.env.OWNER_NUMBER || '';
-      const ownerList = rawOwners.split(/[,;\s]+/).map((n) => n.replace(/[^0-9]/g, '')).filter(Boolean);
-      const senderPhoneLocal = (msg.key.fromMe ? (sock.user?.id || '') : (msg.key.participant || msg.key.remoteJid)).replace(/[^0-9]/g, '');
-      const isSenderAuthorized = Boolean(
-        msg.key.fromMe || 
-        (ownerList.length > 0 && ownerList.some((owner) => {
-          if (!owner || !senderPhoneLocal) return false;
-          return senderPhoneLocal === owner || (owner.length >= 10 && senderPhoneLocal.endsWith(owner));
-        }))
-      );
-
-      if (!isSenderAuthorized) {
-        const msgText = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').toLowerCase();
-        if (msgText.includes('http://') || msgText.includes('https://')) {
-          try {
-            // Tenta converter o link com afiliado
-            const processedText = await processMessageText(msgText);
-            if (processedText && processedText.trim() && processedText.includes('http')) {
-              // Link convertido com sucesso — responde com afiliado em vez de deletar
-              const urlMatch = (processedText || msgText).match(/(https?:\/\/[^\s]+)/);
-              let replyMsg = `🛁 *Link processado pelo PreçoSmart!*\n\nComprando por esse link você apoia o grupo e garante os melhores preços.\n\n🔗 ${processedText.trim()}`;
-              if (replyMsg.length > 600) {
-                replyMsg = `🔗 *PreçoSmart* • Link com afiliado:\n${processedText.trim()}`;
-              }
-              await waSocket.sendMessage(msg.key.remoteJid, {
-                text: replyMsg,
-                quoted: msg
-              });
-              logEntry('AFFILIATE', `Link de membro convertido com afiliado no grupo VIP: ${senderPhoneLocal}`);
-            } else {
-              // Link não é de loja parceira — deleta para manter o grupo limpo
-              await waSocket.sendMessage(msg.key.remoteJid, { delete: msg.key });
-              await waSocket.sendMessage(msg.key.remoteJid, {
-                text: '⚠️ Links externos não são permitidos. Apenas ofertas de lojas parceiras são aceitas!'
-              });
-              logEntry('MOD', `Link não-parceiro deletado do grupo VIP: ${senderPhoneLocal}`);
-            }
-          } catch (affiliateErr) {
-            // Em caso de erro, deleta o link
-            try {
-              await waSocket.sendMessage(msg.key.remoteJid, { delete: msg.key });
-            } catch (e) {}
-            logEntry('WARN', `Erro ao processar link do membro: ${affiliateErr.message}`);
-          }
-        }
-      }
-      return;
-    }
-
-        // Ingestão: processa canais sincronizados e canal oficial da Nike
-    const nikeGroupJids = ['120363400174291332@g.us', '120363401387826946@g.us', ...(process.env.NIKE_GROUP_JIDS || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)];
-    const isFromNikeSource = nikeGroupJids.includes(msg.key.remoteJid);
-
-    if (!sourceGroupJids.includes(msg.key.remoteJid) && !isFromNikeSource) return;
-    if (!isAutoPilotActive) return;
-
-    // Processamento e normalização da oferta
-    try {
-      // Pega o texto da legenda ou texto normal
-      let text = (msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || msg.message.videoMessage?.caption || '').trim();
-      
-      // Tratamento especial para Canal Oficial Afiliados Nike:
-      if (isFromNikeSource) {
-        logEntry('NIKE_MONITOR', '📢 Nova postagem capturada no canal Oficial Afiliados Nike!');
-        // Se for mensagem de cupom/promoção sem link HTTP, injeta o link oficial da Nike para conversão AWIN
-        if (text && !text.includes('http')) {
-          if (/cupom|desconto|off|promoc|promoção|snkrs|oferta|black friday|frete|curadoria|flash|liquida/i.test(text)) {
-            text += '\n\n👉 *Compre no site oficial Nike:* https://www.nike.com.br';
-          }
-        }
-      }
-
-      // FILTRO ESSENCIAL: Se não contém link de internet, é mensagem de conversa normal, NÃO É OFERTA!
-      if (!text || !text.includes('http')) return;
-
-      // Manda o texto para a nossa fábrica de links (troca todos os links de lojas parceiras pelas suas tags)
-      const newText = await processMessageText(text);
-      
-      // Se processMessageText retornou nulo (sem link de loja de e-commerce real), descarta
-      if (!newText || !newText.trim()) return;
-
-      // ── Deduplicação Inteligente Ultra-Rigorosa ──
-      const productKeyword = extractProductKeyword(text);
-      const allUrls = (text + ' ' + newText).match(/(https?:\/\/[^\s]+)/g) || [];
-      const canonicalIds = allUrls.map(extractCanonicalId).filter(Boolean);
-
-      if (isDuplicateDeal(canonicalIds, productKeyword, text)) {
-        logEntry('SKIP', `Anti-Flood: oferta duplicada ignorada [${productKeyword || 'Produto'}]`);
-        return;
-      }
-      registerSentDeal(canonicalIds, productKeyword, text);
-
-      // ── Baixa mídia para memória antes de colocar na fila ──
-      let mediaType = 'text';
-      let buffer = null;
-
-      if (msg.message.imageMessage) {
-        mediaType = 'image';
-        const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
-        const stream = await downloadContentFromMessage(msg.message.imageMessage, 'image');
-        const chunks = [];
-        for await (const chunk of stream) chunks.push(chunk);
-        buffer = Buffer.concat(chunks);
-      } else if (msg.message.videoMessage) {
-        mediaType = 'video';
-        const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
-        const stream = await downloadContentFromMessage(msg.message.videoMessage, 'video');
-        const chunks = [];
-        for await (const chunk of stream) chunks.push(chunk);
-        buffer = Buffer.concat(chunks);
-      }
-
-      // Limite de fila: 8 durante a noite (para não acumular) e 25 durante o dia
-      const maxQueueLimit = isNightQuietHours() ? 8 : 25;
-      if (isFromNikeSource) {
-        // Ofertas e cupons da Nike ganham prioridade máxima na fila (topo da fila)
-        dealQueue.unshift({ type: mediaType, buffer, text: newText });
-        logEntry('NIKE_MONITOR', `⚡ Anúncio oficial Nike adicionado com prioridade máxima ao topo da fila!`);
-        runDealQueueWorker();
-      } else if (dealQueue.length < maxQueueLimit) {
-        dealQueue.push({ type: mediaType, buffer, text: newText });
-        logEntry('QUEUE', `Oferta adicionada à fila Anti-Flood (Posição: ${dealQueue.length})`);
-        runDealQueueWorker();
-      } else {
-        logEntry('SKIP', 'Fila cheia, descartando item para evitar atrasos excessivos');
-      }
-    } catch (err) {
-      logEntry('DEAL', 'Erro ao processar oferta: ' + err.message);
     }
   });
 }
 
-// ── Bootstrap ────────────────────────────────────────────────────────────────
-logEntry('BOOT', '🚀 PreçoSmart WhatsApp Bot v2.0 iniciando...');
-logEntry('BOOT', `Dashboard: http://localhost:${PORT}`);
-startBot().catch((err) => logEntry('FATAL', err.message));
+// ── Graceful Shutdown & Fail-Fast Handlers ───────────────────────────────────
+async function gracefulShutdown(reason, exitCode = 0) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  logEntry('SHUTDOWN', `Encerrando bot de forma graciosa (motivo: ${reason}, código: ${exitCode})...`);
 
+  try { dispatchQueue.stop(); } catch (_) {}
+  try { stopHourlyGitSync(); } catch (_) {}
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (rotationLoopTimer) { clearTimeout(rotationLoopTimer); rotationLoopTimer = null; }
+  if (pechinchouLoopTimer) { clearTimeout(pechinchouLoopTimer); pechinchouLoopTimer = null; }
+  if (awinSyncLoopTimer) { clearTimeout(awinSyncLoopTimer); awinSyncLoopTimer = null; }
+  if (holidayTestTimer) { clearTimeout(holidayTestTimer); holidayTestTimer = null; }
+  if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+  for (const task of scheduledCronTasks) {
+    try { task.stop(); } catch (_) {}
+  }
 
+  try { dealScore.saveHistorySync(); } catch (_) {}
+  try { await rotationState.save(); } catch (_) {}
 
+  if (waSocket) {
+    try {
+      waSocket.ev.removeAllListeners();
+      waSocket.end();
+    } catch (_) {}
+    waSocket = null;
+  }
+
+  if (httpServer) {
+    await new Promise((resolve) => {
+      try {
+        httpServer.close(() => resolve());
+        setTimeout(resolve, 1500);
+      } catch (_) { resolve(); }
+    });
+  }
+
+  try { await closeDatabase(); } catch (_) {}
+  try { if (globalSessionLock) globalSessionLock.release(); } catch (_) {}
+
+  process.exit(exitCode);
+}
+
+process.on('SIGINT', () => { gracefulShutdown('SIGINT', 0).catch(() => process.exit(0)); });
+process.on('SIGTERM', () => { gracefulShutdown('SIGTERM', 0).catch(() => process.exit(0)); });
+
+// Fail-fast em uncaughtException (permite que guardian.js reinicie um processo limpo em vez de zumbi corrompido)
+process.on('uncaughtException', (err) => {
+  console.error('[FATAL uncaughtException]', err);
+  try { logEntry('FATAL', `uncaughtException: ${err.message}`); } catch (_) {}
+  try { dealScore.saveHistorySync(); } catch (_) {}
+  try { dispatchQueue.stop(); } catch (_) {}
+  try { if (globalSessionLock) globalSessionLock.release(); } catch (_) {}
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[WARN unhandledRejection]', reason);
+  try { logEntry('WARN', `unhandledRejection: ${reason?.message || reason}`); } catch (_) {}
+});
+
+// ── Bootstrap Seguro: 1) Lock Exclusivo -> 2) Estado -> 3) HTTP -> 4) Baileys ─
+async function bootstrap() {
+  logEntry('BOOT', '🚀 PreçoSmart WhatsApp Bot v3.0 iniciando...');
+
+  // 1. Adquire trava exclusiva ANTES de abrir porta HTTP, loops ou Baileys!
+  globalSessionLock = new SessionLock({
+    lockPath: LOCK_PATH,
+    heartbeatMs: 5000,
+    staleTimeoutMs: 30000
+  });
+  const lockRes = globalSessionLock.acquire();
+  if (!lockRes.success) {
+    logEntry('FATAL', `[SESSION-LOCK] 🛑 Inicialização abortada: ${lockRes.reason}. Encerrando imediatamente para impedir processo zumbi ou conflito 440.`);
+    process.exit(1);
+  }
+  logEntry('BOOT', `✅ [SESSION-LOCK] Trava exclusiva ativa em ${LOCK_PATH} (PID ${process.pid}).`);
+
+  // 2. Restaura estado persistido do piloto automático
+  try {
+    const st = await rotationState.load();
+    if (st && typeof st.isAutoPilotActive === 'boolean') {
+      isAutoPilotActive = st.isAutoPilotActive;
+      logEntry('BOOT', `Piloto automático restaurado: ${isAutoPilotActive ? 'ATIVO' : 'PAUSADO'}`);
+    }
+  } catch (e) {
+    logEntry('WARN', `Não foi possível restaurar rotationState: ${e.message}`);
+  }
+
+  // 3. Inicia servidor HTTP com tratamento fail-fast de EADDRINUSE
+  await new Promise((resolve, reject) => {
+    httpServer = app.listen(PORT, '0.0.0.0', () => {
+      logEntry('SERVER', `Dashboard rodando na porta ${PORT} (http://localhost:${PORT})`);
+      resolve();
+    });
+    httpServer.on('error', (err) => {
+      logEntry('FATAL', `Erro fatal no servidor HTTP porta ${PORT}: ${err.code || err.message}`);
+      try { if (globalSessionLock) globalSessionLock.release(); } catch (_) {}
+      reject(err);
+    });
+  });
+
+  // 4. Inicia loops de fundo anti-sobreposição e keep-alive
+  startKeepAlive();
+  startBackgroundLoops();
+
+  // 5. Conecta no WhatsApp via Baileys
+  await connectWhatsApp();
+}
+
+if (require.main === module) {
+  bootstrap().catch((err) => {
+    console.error('[FATAL BOOTSTRAP]', err);
+    try { if (globalSessionLock) globalSessionLock.release(); } catch (_) {}
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  app,
+  isValidImageBuffer,
+  prepareWhatsAppImage,
+  clampBatchCount,
+  dispatchQueue,
+  gracefulShutdown
+};

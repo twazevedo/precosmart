@@ -34,6 +34,8 @@ const path  = require('path');
 const https = require('https');
 const zlib  = require('zlib');
 const { cleanText, cleanPrice } = require('../textSanitizer');
+const { writeJsonAtomicSync } = require('../atomicFile');
+const { getAwinMerchants } = require('../configLoader');
 
 // ── Carregar .env manualmente (dotenv não é dependência local) ────────────────
 (function loadEnv() {
@@ -108,52 +110,20 @@ const FEED_COLUMNS = [
   'in_stock',
 ].join(',');
 
-// ── Mapeamento de marcas com feedIds reais descobertos na AWIN ────────────────
-// feedId: descoberto via productdata.awin.com/datafeed/list — marcas sem feed
-//         usam null e o script tenta pelo mid (pode não funcionar para todas).
-// maxItems: limite de produtos por marca para evitar catálogos gigantes no JSON
-const BRAND_FEEDS = {
-  cea:        { feedId: 58627,  mid: 17648,  name: 'C&A Brasil',         maxItems: 1500 },
-  nike:       { feedId: 93360,  mid: 17652,  name: 'Nike Brasil',        maxItems: 1500 },
-  olympikus:  { feedId: 51837,  mid: 17698,  name: 'Olympikus',          maxItems: 1200 },
-  kabum:      { feedId: 46967,  mid: 17729,  name: 'KaBuM!',             maxItems: 1000 },
-  underArmour:{ feedId: null,   mid: 18864,  name: 'Under Armour',       maxItems: 150 },
-  aliexpress: { feedId: 47247,  mid: 18879,  name: 'AliExpress Brasil',  maxItems: 400 },
-  decathlon:  { feedId: null,   mid: 19296,  name: 'Decathlon',          maxItems: 200 },
-  lego:       { feedId: 72027,  mid: 30511,  name: 'LEGO Brasil',        maxItems: 500 },
-  stanley:    { feedId: 72033,  mid: 30599,  name: 'Stanley Brasil',     maxItems: 200 },
-  puma:       { feedId: null,   mid: 32675,  name: 'Puma Brasil',        maxItems: 150 },
-  lg:         { feedId: 103134, mid: 33061,  name: 'LG Brasil',          maxItems: 400 },
-  venancio:   { feedId: null,   mid: 47165,  name: 'Drogaria Venâncio',  maxItems: 150 },
-  ninja:      { feedId: 98682,  mid: 106763, name: 'Shark-Ninja',        maxItems: 100 },
-  hope:       { feedId: null,   mid: 107039, name: 'Hope Lingerie',      maxItems: 150 },
-  clovis:     { feedId: 98680,  mid: 107702, name: 'Clovis Calçados',    maxItems: 1500 },
-  lacoste:    { feedId: null,   mid: 112756, name: 'Lacoste Brasil',     maxItems: 100 },
-  mizuno:     { feedId: 85451,  mid: 51271,  name: 'Mizuno Brasil',      maxItems: 1500 },
-  giuliana:   { feedId: 98944,  mid: 109198, name: 'Giuliana Flores',    maxItems: 600 },
-};
-
-// Mapeamento brandKey → chave no awinDealsData.json
-const BRAND_KEY_MAP = {
-  cea:         'ceaDeals',
-  nike:        'nikeDeals',
-  olympikus:   'olympikusDeals',
-  kabum:       'kabumDeals',
-  underArmour: 'underArmourDeals',
-  aliexpress:  'aliexpressDeals',
-  decathlon:   'decathlonDeals',
-  lego:        'legoDeals',
-  stanley:     'stanleyDeals',
-  puma:        'pumaDeals',
-  lg:          'lgDeals',
-  venancio:    'venancioDeals',
-  ninja:       'ninjaDeals',
-  hope:        'hopeDeals',
-  clovis:      'clovisDeals',
-  lacoste:     'lacosteDeals',
-  mizuno:      'mizunoDeals',
-  giuliana:    'giulianaDeals',
-};
+// ── Mapeamento de marcas carregado centralmente de config/stores.json ─────────
+const BRAND_FEEDS = {};
+const BRAND_KEY_MAP = {};
+for (const m of getAwinMerchants()) {
+  if (m.enabled === false) continue;
+  if (m.approved === false && !(m.approvedEnvVar && process.env[m.approvedEnvVar] === 'true')) continue;
+  BRAND_FEEDS[m.brandKey] = {
+    feedId: m.feedId ?? null,
+    mid: m.mid,
+    name: m.name,
+    maxItems: m.maxItems || 200
+  };
+  if (m.dataKey) BRAND_KEY_MAP[m.brandKey] = m.dataKey;
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function buildAwinUrl(mid, targetUrl) {
@@ -176,31 +146,51 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// ── Download de feed CSV com suporte a gzip ───────────────────────────────────
-function downloadFeed(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { timeout: 60000 }, (res) => {
-      if (res.statusCode === 302 || res.statusCode === 301) {
+// ── Download de feed CSV com suporte a gzip, limite de redirects e retry ──────
+async function downloadFeed(url, redirectsLeft = 5, attempt = 1) {
+  const fetchOnce = (targetUrl, hops) => new Promise((resolve, reject) => {
+    const req = https.get(targetUrl, { timeout: 60000 }, (res) => {
+      if ((res.statusCode === 302 || res.statusCode === 301 || res.statusCode === 307 || res.statusCode === 308) && res.headers.location) {
         res.resume();
-        return downloadFeed(res.headers.location).then(resolve).catch(reject);
+        if (hops <= 0) return reject(new Error('Limite de redirects excedido ao baixar feed'));
+        const nextUrl = new URL(res.headers.location, targetUrl).toString();
+        return fetchOnce(nextUrl, hops - 1).then(resolve).catch(reject);
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return reject(new Error(`HTTP ${res.statusCode} para ${url}`));
+        const err = new Error(`HTTP ${res.statusCode} ao baixar feed`);
+        err.statusCode = res.statusCode;
+        err.retryAfter = Number(res.headers['retry-after']) || 0;
+        return reject(err);
       }
 
       const chunks = [];
-      // Detecta gzip pelo header OU pela URL (AWIN nem sempre envia Content-Encoding)
       const isGzip = (res.headers['content-encoding'] || '').includes('gzip')
-                  || url.includes('/compression/gzip');
+                  || targetUrl.includes('/compression/gzip');
 
       const stream = isGzip ? res.pipe(zlib.createGunzip()) : res;
 
       stream.on('data', chunk => chunks.push(chunk));
       stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
       stream.on('error', reject);
-    }).on('error', reject).on('timeout', () => reject(new Error('Timeout ao baixar feed')));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('Timeout ao baixar feed'));
+    });
   });
+
+  try {
+    return await fetchOnce(url, redirectsLeft);
+  } catch (err) {
+    const retryable = err.statusCode === 429 || (err.statusCode >= 500 && err.statusCode < 600) || /Timeout|ECONNRESET|ETIMEDOUT/i.test(err.message);
+    if (retryable && attempt < 3) {
+      const waitMs = err.retryAfter > 0 ? Math.min(err.retryAfter * 1000, 30000) : attempt * 3000;
+      await sleep(waitMs);
+      return downloadFeed(url, redirectsLeft, attempt + 1);
+    }
+    throw err;
+  }
 }
 
 // ── Construção da URL do feed ─────────────────────────────────────────────────
@@ -474,12 +464,17 @@ async function main() {
   // Descobrir feedIds disponíveis
   const feedIdMap = await discoverFeedIds(); // { mid → feedId }
 
-  // Carregar dados existentes
+  // Carregar dados existentes (nunca sobrescreve arquivo corrompido com objeto vazio)
   let data = {};
-  try {
-    data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
-  } catch (e) {
-    console.warn('awinDealsData.json não encontrado — criando do zero.');
+  if (fs.existsSync(DATA_FILE)) {
+    try {
+      data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
+    } catch (e) {
+      console.error(`❌ awinDealsData.json corrompido (${e.message}) — abortando sync para evitar perda de catálogo.`);
+      process.exit(1);
+    }
+  } else {
+    console.warn('awinDealsData.json não encontrado — iniciando novo catálogo.');
   }
 
   // Determinar quais marcas sincronizar
@@ -538,8 +533,8 @@ async function main() {
     data._feedSyncedAt    = new Date().toISOString();
     data._totalProducts   = data.products.length;
 
-    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf-8');
-    console.log(`\n✅ awinDealsData.json salvo — ${data._totalProducts} produtos totais`);
+    writeJsonAtomicSync(DATA_FILE, data, 2);
+    console.log(`\n✅ awinDealsData.json salvo atomicamente — ${data._totalProducts} produtos totais`);
   }
 
   // ── Relatório Final ──────────────────────────────────────────────────────

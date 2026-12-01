@@ -1,21 +1,23 @@
 /**
  * @file pechinchouCrawler.js — Extrator e Espião de Promoções Pechinchou.com.br
- * Coleta ofertas em tempo real do portal Pechinchou, desempacota links originais,
- * remove tags de afiliados concorrentes e injeta as tags oficiais do PreçoSmart.
+ * @description Coleta ofertas em tempo real com concorrência controlada (pool de 4),
+ * parser monetário BRL correto (imune ao bug de milhar 1.299,00 -> 1,30),
+ * injeção correta do slug Magalu via AFFILIATE.magalu e expansão de tidd.ly/encurtadores.
  */
 'use strict';
 
 const axios = require('axios');
 const { AFFILIATE } = require('./catalog');
-const { replaceAffiliateTags, expandUrl, cleanCompetitorArtifacts, isCompetitorUrl } = require('./mirror');
+const { replaceAffiliateTags, expandUrl, cleanCompetitorArtifacts, isCompetitorUrl, extractCanonicalId } = require('./mirror');
 const { cleanText } = require('./textSanitizer');
 const { shortenUrl } = require('./linkShortener');
+const { getPechinchouStoreSlugs } = require('./configLoader');
 
 const PECHINCHOU_URL = 'https://pechinchou.com.br/';
 
 const USER_AGENTS = [
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
 ];
 
@@ -23,60 +25,69 @@ function getRandomUserAgent() {
   return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
 }
 
-const AFFILIATED_STORE_SLUGS = [
-  { name: 'Amazon', slug: 'amazon.com.br' },
-  { name: 'Mercado Livre', slug: 'mercadolivre.com.br' },
-  { name: 'Magazine Luiza', slug: 'magazineluiza.com.br' },
-  { name: 'Shopee', slug: 'shopee.com.br' },
-  { name: 'KaBuM!', slug: 'kabum.com.br' },
-  { name: 'Nike Brasil', slug: 'nike.com.br' },
-  { name: 'Adidas Brasil', slug: 'adidas.com.br' },
-  { name: 'AliExpress', slug: 'aliexpress' },
-  { name: 'O Boticário', slug: 'boticario.com.br' },
-  { name: 'Eudora', slug: 'eudora.com.br' },
-  { name: 'Quem Disse, Berenice?', slug: 'quem-disse-berenice' },
-  { name: 'C&A', slug: 'cea.com.br' },
-  { name: 'Puma', slug: 'puma' },
-  { name: 'Olympikus', slug: 'olympikus.com.br' },
-  { name: 'Stanley', slug: 'stanley1913.com.br' },
-  { name: 'Under Armour', slug: 'underarmour.com.br' },
-  { name: 'LG', slug: 'lg' }
-];
+const AFFILIATED_STORE_SLUGS = getPechinchouStoreSlugs();
+
+/**
+ * Converte string ou número de preço para float seguro (suporta "1.299,00", "1299,00", "1299.90", 1299.9).
+ */
+function parsePriceBRL(val) {
+  if (val === null || val === undefined || val === '') return NaN;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
+  const cleaned = String(val).replace(/[^0-9.,]/g, '').trim();
+  if (!cleaned) return NaN;
+
+  // Padrão brasileiro com vírgula decimal (ex: "1.299,00" ou "199,90")
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    return parseFloat(normalized);
+  }
+  // Padrão com múltiplos pontos como separador de milhar sem centavos (ex: "1.299")
+  if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    return parseFloat(cleaned.replace(/\./g, ''));
+  }
+  return parseFloat(cleaned);
+}
+
+function formatPriceBRL(val) {
+  const num = parsePriceBRL(val);
+  if (isNaN(num) || num <= 0) return null;
+  return num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 function convertAwinLink(rawUrl) {
   try {
     if (rawUrl.includes('awin1.com')) {
       const u = new URL(rawUrl);
-      if (u.searchParams.has('id')) u.searchParams.set('id', AFFILIATE.awin);
-      if (u.searchParams.has('awinaffid')) u.searchParams.set('awinaffid', AFFILIATE.awin);
+      const affId = process.env.AFFILIATE_AWIN || AFFILIATE.awin || '3077915';
+      if (u.searchParams.has('id')) u.searchParams.set('id', affId);
+      if (u.searchParams.has('awinaffid')) u.searchParams.set('awinaffid', affId);
+      if (!u.searchParams.has('id') && !u.searchParams.has('awinaffid')) u.searchParams.set('awinaffid', affId);
       u.searchParams.set('clickref', 'precosmart');
       return u.toString();
     }
-  } catch (e) {}
+  } catch (_) {}
   return rawUrl;
 }
 
 function convertMagaluLink(rawUrl) {
   try {
-    if (rawUrl.includes('influenciadormagalu.com.br') || rawUrl.includes('magazinevoce.com.br')) {
-      const u = new URL(rawUrl);
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const magaluAff = process.env.AFFILIATE_MAGALU || AFFILIATE.magalu || 'precosmartvip';
+    const storeSlug = 'magazine' + magaluAff.toLowerCase().replace(/^magazine/, '');
+    if (host.includes('influenciadormagalu.com.br') || host.includes('magazinevoce.com.br')) {
       const parts = u.pathname.split('/').filter(Boolean);
       if (parts.length > 0) {
-        parts[0] = 'magazineprecosmart';
+        parts[0] = storeSlug;
         return `https://www.magazinevoce.com.br/${parts.join('/')}`;
       }
     }
-  } catch (e) {}
+    if (host.includes('magazineluiza.com.br')) {
+      const cleanPath = u.pathname.replace(/^\/+/, '');
+      return `https://www.magazinevoce.com.br/${storeSlug}/${cleanPath}`;
+    }
+  } catch (_) {}
   return rawUrl;
-}
-
-function formatPriceBRL(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const s = String(val).trim();
-  if (/^\d{1,3}(?:\.\d{3})*,\d{2}$/.test(s)) return s;
-  const num = typeof val === 'number' ? val : parseFloat(s.replace(/[^0-9.,]/g, '').replace(',', '.'));
-  if (isNaN(num) || num <= 0) return null;
-  return num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 async function formatSinglePromo(p, storeOverride) {
@@ -86,16 +97,24 @@ async function formatSinglePromo(p, storeOverride) {
   const storeName = cleanText(storeOverride || p.store?.name || 'Loja Parceira');
   const title = cleanText((p.title || 'Oferta').trim());
 
-  // Resolve redirects ou links encurtados
   let cleanUrl = rawTargetUrl;
   try {
-    if (cleanUrl.includes('meli.la/') || cleanUrl.includes('bit.ly/') || cleanUrl.includes('amzn.to/')) {
+    if (
+      cleanUrl.includes('meli.la/') ||
+      cleanUrl.includes('bit.ly/') ||
+      cleanUrl.includes('amzn.to/') ||
+      cleanUrl.includes('tidd.ly/') ||
+      cleanUrl.includes('maga.lu/') ||
+      cleanUrl.includes('shope.ee/')
+    ) {
       cleanUrl = await expandUrl(cleanUrl);
     }
-  } catch (e) {}
+  } catch (_) {}
 
-  // Injeta tag oficial PreçoSmart
-  let affiliateUrl = cleanUrl;
+  if (!cleanUrl || isCompetitorUrl(cleanUrl)) return null;
+
+  // Injeta tag oficial PreçoSmart (nunca mantém afiliado concorrente)
+  let affiliateUrl = '';
   try {
     if (cleanUrl.includes('awin1.com')) {
       affiliateUrl = convertAwinLink(cleanUrl);
@@ -104,41 +123,39 @@ async function formatSinglePromo(p, storeOverride) {
     } else {
       affiliateUrl = await replaceAffiliateTags(cleanUrl, title);
     }
-  } catch (e) {
-    affiliateUrl = cleanUrl;
+  } catch (_) {
+    affiliateUrl = '';
   }
 
-  // Encurta links longos (AWIN, Shopee, etc) para visual limpo de alta conversão
-  if (affiliateUrl && affiliateUrl.length > 80 && !affiliateUrl.includes('amazon.com.br/dp/')) {
+  // Se não converteu para nenhuma loja parceira afiliada, descarta para não postar link sem comissão ou concorrente
+  if (!affiliateUrl || isCompetitorUrl(affiliateUrl)) return null;
+
+  const productCanonicalId = extractCanonicalId(cleanUrl) || extractCanonicalId(affiliateUrl);
+
+  if (affiliateUrl.length > 80 && !affiliateUrl.includes('amazon.com.br/dp/')) {
     try {
       const short = await shortenUrl(affiliateUrl);
       if (short) affiliateUrl = short;
-    } catch (e) {}
+    } catch (_) {}
   }
 
-  // Preços devidamente formatados em padrão BRL (R$ 1.299,00)
-  const priceNum = parseFloat(String(p.price).replace(',', '.'));
-  const oldPriceNum = parseFloat(String(p.old_price).replace(',', '.'));
-  const priceCurrent = formatPriceBRL(priceNum) || String(p.price || '').replace('.', ',');
-  const priceOld = (oldPriceNum && priceNum && oldPriceNum > priceNum) 
-    ? formatPriceBRL(oldPriceNum) 
-    : null;
-  const discountPercent = oldPriceNum && priceNum && oldPriceNum > priceNum 
-    ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100) 
+  const priceNum = parsePriceBRL(p.price);
+  const oldPriceNum = parsePriceBRL(p.old_price);
+  const priceCurrent = formatPriceBRL(priceNum);
+  const priceOld = (oldPriceNum && priceNum && oldPriceNum > priceNum) ? formatPriceBRL(oldPriceNum) : null;
+  const discountPercent = oldPriceNum && priceNum && oldPriceNum > priceNum
+    ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100)
     : null;
 
-  // Cupons
   const rawCoupons = Array.isArray(p.coupons) ? p.coupons.filter(Boolean) : [];
-  const coupons = rawCoupons.map(cp => cleanText(String(cp))).filter(Boolean);
+  const coupons = rawCoupons.map((cp) => cleanText(String(cp))).filter(Boolean);
   const couponCode = coupons.length > 0 ? coupons.join(' ou ') : null;
 
-  // Imagem
   let imageUrl = p.image || null;
   if (imageUrl && imageUrl.startsWith('//')) {
     imageUrl = 'https:' + imageUrl;
   }
 
-  // Redação de alta conversão para o WhatsApp
   let copy = `🔥 *${title}*\n\n`;
   copy += `🏪 Loja: *${storeName}*\n`;
   if (priceOld) {
@@ -163,9 +180,13 @@ async function formatSinglePromo(p, storeOverride) {
   copy += `\n🛒 *Compre aqui com desconto:* \n👉 ${affiliateUrl}\n\n`;
   copy += `⚡ _Garimpado via PreçoSmart Radar_`;
 
+  const canonicalIds = ['pechinchou_' + p.id];
+  if (productCanonicalId) canonicalIds.push(productCanonicalId);
+
   return {
     id: p.id,
-    canonicalId: 'pechinchou_' + p.id,
+    canonicalId: productCanonicalId || ('pechinchou_' + p.id),
+    canonicalIds,
     title,
     store: storeName,
     rawUrl: rawTargetUrl,
@@ -179,11 +200,6 @@ async function formatSinglePromo(p, storeOverride) {
   };
 }
 
-/**
- * Coleta promoções ativas da home do Pechinchou.com.br
- * @param {number} limit - Máximo de ofertas a retornar
- * @returns {Promise<Array>} Lista de ofertas formatadas para o PreçoSmart
- */
 async function fetchPechinchouDeals(limit = 10) {
   try {
     const res = await axios.get(PECHINCHOU_URL, {
@@ -204,18 +220,15 @@ async function fetchPechinchouDeals(limit = 10) {
 
     const nextData = JSON.parse(match[1]);
     const rawPromos = nextData?.props?.pageProps?.promos?.results || [];
-
     if (!Array.isArray(rawPromos) || rawPromos.length === 0) return [];
 
     const deals = [];
-    for (const p of rawPromos.slice(0, limit * 2)) {
+    for (const p of rawPromos.slice(0, limit * 3)) {
       if (deals.length >= limit) break;
       if (p.status === 'closed' || p.status === 'paused') continue;
-
       const formatted = await formatSinglePromo(p);
       if (formatted) deals.push(formatted);
     }
-
     return deals;
   } catch (err) {
     console.error('[Pechinchou] Erro no crawler:', err.message);
@@ -223,51 +236,59 @@ async function fetchPechinchouDeals(limit = 10) {
   }
 }
 
-/**
- * Coleta produtos das lojas específicas onde o usuário é afiliado oficial
- * (Amazon, Mercado Livre, Magalu, KaBuM!, Nike, Boticário)
- * @param {number} limitPerStore - Quantidade de ofertas por loja
- * @returns {Promise<Array>}
- */
-async function fetchAffiliatedStoresDeals(limitPerStore = 1) {
-  const allDeals = [];
+async function fetchStorePromos(store, limitPerStore) {
+  const results = [];
+  try {
+    const url = `https://pechinchou.com.br/lojas/${store.slug}`;
+    const res = await axios.get(url, {
+      headers: {
+        'User-Agent': getRandomUserAgent(),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+      },
+      timeout: 10000
+    });
+    if (res.status !== 200 || typeof res.data !== 'string') return results;
+    const m = res.data.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!m) return results;
 
-  for (const store of AFFILIATED_STORE_SLUGS) {
-    try {
-      const url = `https://pechinchou.com.br/lojas/${store.slug}`;
-      const res = await axios.get(url, {
-        headers: {
-          'User-Agent': getRandomUserAgent(),
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        },
-        timeout: 10000
-      });
+    const j = JSON.parse(m[1]);
+    const productsObj = j.props?.pageProps?.products;
+    const items = Array.isArray(productsObj) ? productsObj : (productsObj?.results || []);
 
-      if (res.status !== 200) continue;
-      const html = res.data;
-      const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
-      if (!m) continue;
-
-      const j = JSON.parse(m[1]);
-      const productsObj = j.props?.pageProps?.products;
-      const items = Array.isArray(productsObj) ? productsObj : (productsObj?.results || []);
-
-      let count = 0;
-      for (const p of items) {
-        if (count >= limitPerStore) break;
-        if (p.status === 'closed' || p.status === 'paused') continue;
-
-        const formatted = await formatSinglePromo(p, store.name);
-        if (formatted) {
-          allDeals.push(formatted);
-          count++;
-        }
+    let count = 0;
+    for (const p of items) {
+      if (count >= limitPerStore) break;
+      if (p.status === 'closed' || p.status === 'paused') continue;
+      const formatted = await formatSinglePromo(p, store.name);
+      if (formatted) {
+        results.push(formatted);
+        count++;
       }
-    } catch (e) {
-      console.warn(`[Pechinchou] Falha ao coletar loja ${store.name}:`, e.message);
+    }
+  } catch (e) {
+    console.warn(`[Pechinchou] Falha ao coletar loja ${store.name}:`, e.message);
+  }
+  return results;
+}
+
+/**
+ * Coleta lojas afiliadas com concorrência controlada (pool de 4 em paralelo) para não bloquear nem estourar o intervalo.
+ */
+async function fetchAffiliatedStoresDeals(limitPerStore = 1, concurrency = 4) {
+  const slugs = getPechinchouStoreSlugs();
+  const allDeals = [];
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < slugs.length) {
+      const store = slugs[cursor++];
+      const storeDeals = await fetchStorePromos(store, limitPerStore);
+      allDeals.push(...storeDeals);
     }
   }
 
+  const workers = Array.from({ length: Math.min(concurrency, slugs.length) }, () => worker());
+  await Promise.all(workers);
   return allDeals;
 }
 
@@ -275,5 +296,8 @@ module.exports = {
   fetchPechinchouDeals,
   fetchAffiliatedStoresDeals,
   formatSinglePromo,
+  parsePriceBRL,
+  formatPriceBRL,
+  convertMagaluLink,
   AFFILIATED_STORE_SLUGS
 };

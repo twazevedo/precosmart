@@ -26,7 +26,6 @@
       min-height: 100vh;
     }
 
-    /* Header */
     header {
       background: linear-gradient(135deg, #1e1b4b 0%, #111827 100%);
       border-bottom: 1px solid var(--border);
@@ -50,14 +49,10 @@
     .dot.yellow { background: var(--yellow); animation: none; }
     @keyframes pulse { 0%,100%{ opacity:1; } 50%{ opacity:.4; } }
 
-    /* Layout */
     main { max-width: 1200px; margin: 0 auto; padding: 32px 20px; }
-
-    /* Grid */
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-bottom: 20px; }
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px; }
 
-    /* Card */
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -67,13 +62,11 @@
     .card h2 { font-size: 0.9rem; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; }
     .card.glow { box-shadow: 0 0 30px rgba(99,102,241,.15); border-color: rgba(99,102,241,.4); }
 
-    /* Stat cards */
     .stat-card { text-align: center; padding: 20px; }
     .stat-icon { font-size: 2rem; margin-bottom: 8px; }
     .stat-value { font-size: 1.8rem; font-weight: 700; color: #fff; }
     .stat-label { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
 
-    /* QR Section */
     #qr-wrapper {
       display: flex; flex-direction: column; align-items: center; gap: 16px;
       min-height: 260px; justify-content: center;
@@ -81,14 +74,11 @@
     #qr-img { border-radius: 12px; max-width: 220px; border: 4px solid var(--accent); }
     .qr-instruction { text-align: center; color: var(--muted); font-size: 0.9rem; line-height: 1.6; }
     .qr-instruction strong { color: var(--text); }
-    .connected-badge {
-      display: flex; flex-direction: column; align-items: center; gap: 10px;
-    }
+    .connected-badge { display: flex; flex-direction: column; align-items: center; gap: 10px; }
     .connected-badge .icon { font-size: 4rem; }
     .connected-badge p { color: var(--green); font-weight: 600; font-size: 1.1rem; }
     .connected-badge small { color: var(--muted); font-size: 0.8rem; }
 
-    /* Buttons */
     .btn-group { display: flex; flex-direction: column; gap: 10px; }
     .btn {
       display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -103,11 +93,9 @@
     .btn-yellow   { background: var(--yellow); color: #000; }
     .btn-yellow:hover:not(:disabled) { background: #d97706; transform: translateY(-1px); }
     .btn-red      { background: var(--red); color: #fff; }
-    .btn-red:hover:not(:disabled) { background: #dc2626; transform: translateY(-1px); }
     .btn-outline  { background: transparent; color: var(--text); border: 1px solid var(--border); }
     .btn-outline:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 
-    /* Log */
     #log-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
     .log-item {
       display: flex; gap: 10px; align-items: flex-start;
@@ -123,28 +111,23 @@
     .log-badge { font-size: 0.7rem; font-weight: 700; padding: 2px 6px; border-radius: 4px; white-space: nowrap; background: var(--border); }
     .log-text  { color: var(--text); flex: 1; }
 
-    /* Schedule */
-    .schedule-list { display: flex; flex-direction: column; gap: 10px; }
-    .schedule-item { display: flex; align-items: center; gap: 12px; padding: 12px; background: var(--surface); border-radius: 8px; }
-    .schedule-time { font-weight: 700; color: var(--accent); min-width: 50px; font-size: 1rem; }
-    .schedule-desc { font-size: 0.88rem; color: var(--muted); }
+    .schedule-list { display: flex; flex-direction: column; gap: 8px; }
+    .schedule-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--surface); border-radius: 8px; }
+    .schedule-time { font-weight: 700; color: var(--accent); min-width: 72px; font-size: 0.9rem; }
+    .schedule-desc { font-size: 0.86rem; color: var(--muted); }
 
-    /* Toast */
     #toast {
       position: fixed; bottom: 24px; right: 24px;
       background: var(--card); border: 1px solid var(--border);
       color: var(--text); padding: 14px 20px; border-radius: 12px;
       font-size: 0.9rem; opacity: 0; transform: translateY(16px);
-      transition: all .3s; pointer-events: none; max-width: 320px; z-index: 999;
+      transition: all .3s; pointer-events: none; max-width: 340px; z-index: 999;
     }
     #toast.show { opacity: 1; transform: translateY(0); }
 
-    /* Uptime bar */
-    .uptime { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
-    .uptime span { color: var(--text); font-weight: 600; }
-
-    /* Scrollbar */
-    ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: var(--surface); } ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: var(--surface); }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
   </style>
 </head>
 <body>
@@ -152,8 +135,8 @@
 <header>
   <div class="logo-icon">🤖</div>
   <div class="logo-text">
-    <h1>PreçoSmart Bot</h1>
-    <p>Painel de Controle — WhatsApp Automático</p>
+    <h1>PreçoSmart Bot v3.0</h1>
+    <p>Painel de Controle — WhatsApp Automático 24/7 com Fila Anti-Ban</p>
   </div>
   <div class="status-pill">
     <div class="dot" id="status-dot"></div>
@@ -163,12 +146,11 @@
 
 <main>
 
-  <!-- Stat Cards -->
   <div class="grid-4">
     <div class="card stat-card">
-      <div class="stat-icon">📤</div>
-      <div class="stat-value" id="stat-sent">–</div>
-      <div class="stat-label">Mensagens Enviadas</div>
+      <div class="stat-icon">📦</div>
+      <div class="stat-value" id="stat-queue">0</div>
+      <div class="stat-label">Ofertas na Fila Anti-Ban</div>
     </div>
     <div class="card stat-card">
       <div class="stat-icon">🖱️</div>
@@ -176,9 +158,9 @@
       <div class="stat-label">Cliques em Afiliados</div>
     </div>
     <div class="card stat-card">
-      <div class="stat-icon">🎯</div>
-      <div class="stat-value" id="stat-alerts">0</div>
-      <div class="stat-label">Alertas de Preço</div>
+      <div class="stat-icon">⚡</div>
+      <div class="stat-value" id="stat-hourly">0</div>
+      <div class="stat-label">Envios na Última Hora</div>
     </div>
     <div class="card stat-card">
       <div class="stat-icon">⏱️</div>
@@ -188,8 +170,6 @@
   </div>
 
   <div class="grid-2">
-
-    <!-- QR / Status de Conexão -->
     <div class="card glow">
       <h2>📱 Conexão WhatsApp</h2>
       <div id="qr-wrapper">
@@ -198,15 +178,14 @@
       </div>
     </div>
 
-    <!-- Controles -->
     <div class="card">
       <h2>🎛️ Controles</h2>
       <div class="btn-group">
         <button class="btn btn-green" id="btn-send-now" disabled onclick="sendNow()">
-          ⚡ Enviar Oferta Agora
+          ⚡ Enfileirar Oferta Agora
         </button>
         <button class="btn btn-yellow" id="btn-send-flash" disabled onclick="sendFlash()">
-          🚨 Disparar Flash Sale
+          🚨 Enfileirar Flash Sale
         </button>
         <button class="btn btn-primary" id="btn-send-welcome" disabled onclick="sendWelcome()">
           👋 Enviar Boas-Vindas
@@ -217,49 +196,53 @@
         <button class="btn btn-outline" id="btn-run-crawler" onclick="runCrawler()">
           🕷️ Executar Crawler de Ofertas
         </button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-outline" style="flex:1" id="btn-pause" onclick="toggleAutopilot(false)">⏸️ Pausar</button>
+          <button class="btn btn-green" style="flex:1" id="btn-resume" onclick="toggleAutopilot(true)">▶️ Retomar</button>
+        </div>
         <hr style="border-color:var(--border); margin:4px 0">
         <div class="schedule-list">
-          <div class="schedule-item"><span class="schedule-time">09:55</span><span class="schedule-desc">☀️ Resumo Top 3 do Dia</span></div>
-          <div class="schedule-item"><span class="schedule-time">10:00</span><span class="schedule-desc">🔔 Oferta #1 — Produto do Dia</span></div>
-          <div class="schedule-item"><span class="schedule-time">17:30</span><span class="schedule-desc">🎵 Vitrine TikTok Shop</span></div>
-          <div class="schedule-item"><span class="schedule-time">18:00</span><span class="schedule-desc">🔔 Oferta #2 — Pico do Varejo</span></div>
-          <div class="schedule-item"><span class="schedule-time">21:00</span><span class="schedule-desc">🌙 Oferta #3 / Flash Sale</span></div>
+          <div class="schedule-item"><span class="schedule-time">09:00</span><span class="schedule-desc">☀️ Resumo Matinal</span></div>
+          <div class="schedule-item"><span class="schedule-time">12:00</span><span class="schedule-desc">📱 Oferta Almoço (Mobile &amp; Casa)</span></div>
+          <div class="schedule-item"><span class="schedule-time">14h/15h</span><span class="schedule-desc">🛍️ Achadinhos Shopee Curados</span></div>
+          <div class="schedule-item"><span class="schedule-time">16:00</span><span class="schedule-desc">💻 Produtividade &amp; Periféricos</span></div>
+          <div class="schedule-item"><span class="schedule-time">17:30</span><span class="schedule-desc">🎵 Vitrine Oficial TikTok Shop</span></div>
+          <div class="schedule-item"><span class="schedule-time">18:00</span><span class="schedule-desc">🎁 Presentes até R$ 50</span></div>
+          <div class="schedule-item"><span class="schedule-time">19:30</span><span class="schedule-desc">📺 Lazer, TV, Áudio &amp; Casa</span></div>
+          <div class="schedule-item"><span class="schedule-time">20:00</span><span class="schedule-desc">🏆 Resumo Diário Top 5 Clicadas</span></div>
+          <div class="schedule-item"><span class="schedule-time">22:00</span><span class="schedule-desc">🎮 Gamers, Hardware &amp; Flash Sale</span></div>
+          <div class="schedule-item"><span class="schedule-time">Seg 04:30</span><span class="schedule-desc">🔄 Sync Semanal Feed AWIN (Hot-Reload)</span></div>
         </div>
       </div>
     </div>
-
   </div>
 
-  <!-- Guia de Comandos e IA -->
   <div class="card" style="margin-bottom: 20px;">
-    <h2>🤖 Comandos Interativos, Alertas & Multicanal</h2>
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;">
+    <h2>🛡️ Operação Autônoma 24/7 &amp; Blindagem Anti-Ban</h2>
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;">
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border-left: 3px solid var(--accent);">
-        <strong style="color: #fff;">👥 Comandos da Comunidade (Grupo / Privado)</strong>
+        <strong style="color: #fff;">⚙️ Estado em Tempo Real</strong>
         <ul style="list-style: none; margin-top: 10px; font-size: 0.85rem; line-height: 1.8; color: var(--muted);">
-          <li><code style="color: var(--accent); background: #1e1b4b; padding: 2px 6px; border-radius: 4px;">!alerta &lt;produto&gt; [preço]</code> — Cria alerta de preço com notificação privada</li>
-          <li><code style="color: var(--accent); background: #1e1b4b; padding: 2px 6px; border-radius: 4px;">!alertas</code> — Lista seus alertas monitorados ativos</li>
-          <li><code style="color: var(--accent); background: #1e1b4b; padding: 2px 6px; border-radius: 4px;">!remover &lt;termo|todos&gt;</code> — Cancela alertas salvos</li>
-          <li><code style="color: var(--accent); background: #1e1b4b; padding: 2px 6px; border-radius: 4px;">!buscar &lt;termo&gt;</code> — Pesquisa ofertas com links diretos</li>
+          <li>Piloto Automático: <strong id="info-autopilot" style="color:#fff">–</strong></li>
+          <li>Modo Noturno: <strong id="info-night" style="color:#fff">–</strong></li>
+          <li>Trava Exclusiva de Sessão: <strong id="info-lock" style="color:#10b981">–</strong></li>
+          <li>Alertas monitorados: <strong id="info-alerts" style="color:#fff">0</strong></li>
         </ul>
       </div>
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border-left: 3px solid var(--green);">
-        <strong style="color: #fff;">👑 Comandos do Administrador</strong>
+        <strong style="color: #fff;">🔒 Segurança &amp; Autenticação</strong>
         <ul style="list-style: none; margin-top: 10px; font-size: 0.85rem; line-height: 1.8; color: var(--muted);">
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!postar &lt;link ou print&gt;</code> — Fura a fila + OCR com Gemini Vision</li>
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!crawler</code> — Varre feeds públicos e busca novas ofertas</li>
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!cliques</code> — Métricas de cliques e conversão dos links</li>
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!magalu</code> — Dispara oferta Magazine Luiza no VIP + Instagram</li>
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!status</code> — Exibe fila, conexões e uptime em tempo real</li>
-          <li><code style="color: var(--green); background: #064e3b; padding: 2px 6px; border-radius: 4px;">!limpar</code> — Esvazia a fila de ofertas pendentes</li>
+          <li>Comandos no chat WhatsApp: <strong style="color:#fff">Desativados (100% silencioso)</strong></li>
+          <li>Armazenamento da chave: <strong style="color:#fff">Apenas nesta aba (sessionStorage)</strong></li>
+          <li>Pausar piloto: <strong style="color:#fff">Preserva todas as ofertas na fila</strong></li>
+          <li><a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">🔑 Definir / Alterar API_SECRET_KEY</a></li>
         </ul>
       </div>
     </div>
   </div>
 
-  <!-- Log de Atividade -->
   <div class="card">
-    <h2>📋 Log de Atividade <small style="color:var(--muted); font-size:0.75rem; text-transform:none; font-weight:normal">(atualiza automaticamente)</small></h2>
+    <h2>📋 Log de Atividade <small style="color:var(--muted); font-size:0.75rem; text-transform:none; font-weight:normal">(protegido por X-API-Key)</small></h2>
     <div id="log-list">
       <p style="color:var(--muted); text-align:center; padding:20px">Carregando logs...</p>
     </div>
@@ -271,7 +254,19 @@
 
 <script>
   const $ = (id) => document.getElementById(id);
-  let lastLogTime = null;
+
+  // Limpa qualquer chave legada persistida em localStorage
+  try { localStorage.removeItem('precosmart_api_key'); } catch (_) {}
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
 
   function fmtUptime(s) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
@@ -287,41 +282,67 @@
     el.textContent = msg;
     el.style.borderColor = color;
     el.classList.add('show');
-    setTimeout(() => el.classList.remove('show'), 3000);
+    setTimeout(() => el.classList.remove('show'), 3200);
+  }
+
+  function authHeaders() {
+    const key = sessionStorage.getItem('precosmart_api_key') || '';
+    return key ? { 'X-API-KEY': key } : {};
+  }
+
+  function setApiKeyManually() {
+    const k = prompt('🔒 Digite sua API_SECRET_KEY (fica salva apenas nesta aba):');
+    if (k && k.trim()) {
+      sessionStorage.setItem('precosmart_api_key', k.trim());
+      toast('Chave de API salva nesta sessão!', '#10b981');
+      fetchLogs();
+      fetchStatus();
+    }
+  }
+
+  function handleAuthError(d) {
+    if (d && d.error && (d.error.includes('Não autorizado') || d.error.includes('bloquead'))) {
+      setApiKeyManually();
+    }
   }
 
   async function fetchStatus() {
     try {
-      const r = await fetch('/api/status');
-      const d = await r.json();
+      const [statusRes, analyticsRes] = await Promise.all([
+        fetch('/api/status'),
+        fetch('/api/analytics').catch(() => null)
+      ]);
+      const d = await statusRes.json();
+      const a = analyticsRes && analyticsRes.ok ? await analyticsRes.json() : null;
 
-      // Status pill
       const dot  = $('status-dot');
       const text = $('status-text');
       if (d.connected) {
-        dot.className  = 'dot green';
+        dot.className = 'dot green';
         text.textContent = '🟢 Conectado';
       } else if (d.qrReady) {
-        dot.className  = 'dot yellow';
+        dot.className = 'dot yellow';
         text.textContent = '📱 Aguardando QR Scan';
       } else {
-        dot.className  = 'dot';
+        dot.className = 'dot';
         text.textContent = '🔴 Desconectado';
       }
 
-      // Stat uptime & metrics
-      $('stat-uptime').textContent = fmtUptime(d.uptime);
-      $('stat-sent').textContent   = d.logCount;
-      $('stat-alerts').textContent = d.activeAlerts ?? 0;
-      $('stat-clicks').textContent = d.analytics?.totalClicks ?? 0;
+      $('stat-uptime').textContent  = fmtUptime(d.uptime || 0);
+      $('stat-queue').textContent   = d.queueLength ?? 0;
+      $('stat-hourly').textContent  = d.hourlySentCount ?? 0;
+      $('stat-clicks').textContent  = a?.totalClicks ?? 0;
 
-      // Buttons
-      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-boticario', 'btn-send-tiktok'];
+      $('info-autopilot').textContent = d.isAutoPilotActive ? 'ATIVO ✅' : 'PAUSADO ⏸️';
+      $('info-night').textContent     = d.nightMode ? 'ATIVO 🌙' : 'Desativado (24h)';
+      $('info-lock').textContent      = d.sessionLocked ? 'PROTEGIDA 🔒' : 'Sem lock';
+      $('info-alerts').textContent    = d.activeAlerts ?? 0;
+
+      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-boticario'];
       btns.forEach((id) => { const el = $(id); if (el) el.disabled = !d.connected; });
 
-      // QR Section
       await fetchQR(d);
-    } catch(e) { console.error(e); }
+    } catch (e) { console.error(e); }
   }
 
   async function fetchQR(statusData) {
@@ -331,8 +352,8 @@
         <div class="connected-badge">
           <div class="icon">✅</div>
           <p>WhatsApp Conectado!</p>
-          <small>Grupo: <strong>${statusData.groupName}</strong></small>
-          <small style="margin-top:8px; color:var(--muted)">Ofertas sendo enviadas automaticamente 🎉</small>
+          <small>Grupo: <strong>${escapeHtml(statusData.groupName)}</strong></small>
+          <small style="margin-top:8px; color:var(--muted)">Fila anti-ban ativa em operação 24/7 🎉</small>
         </div>`;
       return;
     }
@@ -342,7 +363,7 @@
         <div style="text-align:center; color:var(--muted)">
           <div style="font-size:3rem; margin-bottom:12px">🔒</div>
           <p>Autenticação necessária para visualizar o QR Code.</p>
-          <small><a href="javascript:void(0)" onclick="handleAuthError({error:'Não autorizado'})" style="color:var(--primary)">Clique aqui para inserir a API_SECRET_KEY</a></small>
+          <small><a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">Clique aqui para inserir a API_SECRET_KEY</a></small>
         </div>`;
       return;
     }
@@ -352,8 +373,7 @@
         <img id="qr-img" src="${d.qr}" alt="QR Code WhatsApp">
         <div class="qr-instruction">
           <strong>Escaneie com seu WhatsApp</strong><br>
-          Configurações → <em>Dispositivos Vinculados</em> → <em>Vincular Dispositivo</em><br>
-          <small>A sessão fica salva — só escaneia 1 vez!</small>
+          Configurações → <em>Dispositivos Vinculados</em> → <em>Vincular Dispositivo</em>
         </div>`;
     } else {
       wrapper.innerHTML = `
@@ -368,7 +388,10 @@
   async function fetchLogs() {
     try {
       const r = await fetch('/api/logs', { headers: authHeaders() });
-      if (!r.ok) return;
+      if (!r.ok) {
+        $('log-list').innerHTML = '<p style="color:var(--muted); text-align:center; padding:20px">🔒 Informe a <a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">API_SECRET_KEY</a> para visualizar os logs.</p>';
+        return;
+      }
       const logs = await r.json();
       if (!logs.length) return;
 
@@ -376,18 +399,8 @@
         SENT: '#10b981', ERROR: '#ef4444', FLASH: '#f59e0b',
         MANUAL: '#6366f1', QR: '#06b6d4', CRON: '#8b5cf6',
         CONNECTED: '#10b981', WARN: '#f59e0b', BOOT: '#64748b',
-        SERVER: '#64748b', GROUP: '#10b981'
+        SERVER: '#64748b', GROUP: '#10b981', QUEUE: '#38bdf8'
       };
-
-      function escapeHtml(str) {
-        if (!str) return '';
-        return String(str)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#039;');
-      }
 
       const html = logs.slice(0, 30).map((l) => {
         const color = badgeColors[l.type] || '#64748b';
@@ -399,48 +412,43 @@
       }).join('');
 
       $('log-list').innerHTML = html;
-    } catch(e) {}
+    } catch (_) {}
   }
 
-  function authHeaders() {
-    const key = localStorage.getItem('precosmart_api_key') || '';
-    return key ? { 'X-API-KEY': key } : {};
-  }
-
-  function handleAuthError(d) {
-    if (d.error && (d.error.includes('Não autorizado') || d.error.includes('bloqueado'))) {
-      const k = prompt('🔒 Digite sua API_SECRET_KEY para autenticar as ações administrativas:');
-      if (k) {
-        localStorage.setItem('precosmart_api_key', k.trim());
-        toast('Chave de API salva no navegador!', '#10b981');
-      }
-    }
+  async function toggleAutopilot(active) {
+    try {
+      const r = await fetch(active ? '/api/resume' : '/api/pause', { method: 'POST', headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) toast(d.message, active ? '#10b981' : '#f59e0b');
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
   }
 
   async function sendNow() {
     const btn = $('btn-send-now');
-    btn.disabled = true; btn.textContent = 'Enviando...';
+    btn.disabled = true; btn.textContent = 'Enfileirando...';
     try {
       const r = await fetch('/api/send-now', { method: 'POST', headers: authHeaders() });
       const d = await r.json();
-      if (d.ok) toast(`✅ Oferta enviada: ${d.product}`, '#10b981');
-      else      { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
-    } catch(e) { toast('❌ Falha na requisição', '#ef4444'); }
-    btn.disabled = false; btn.textContent = '⚡ Enviar Oferta Agora';
-    fetchLogs();
+      if (d.ok) toast(`✅ Oferta enfileirada: ${d.product}`, '#10b981');
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
+    btn.disabled = false; btn.textContent = '⚡ Enfileirar Oferta Agora';
+    fetchStatus(); fetchLogs();
   }
 
   async function sendFlash() {
     const btn = $('btn-send-flash');
-    btn.disabled = true; btn.textContent = 'Disparando...';
+    btn.disabled = true; btn.textContent = 'Enfileirando...';
     try {
       const r = await fetch('/api/send-flash', { method: 'POST', headers: authHeaders() });
       const d = await r.json();
-      if (d.ok) toast(`🚨 Flash Sale: ${d.product}`, '#f59e0b');
-      else      { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
-    } catch(e) { toast('❌ Falha na requisição', '#ef4444'); }
-    btn.disabled = false; btn.textContent = '🚨 Disparar Flash Sale';
-    fetchLogs();
+      if (d.ok) toast(`🚨 Flash Sale enfileirado: ${d.product}`, '#f59e0b');
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
+    btn.disabled = false; btn.textContent = '🚨 Enfileirar Flash Sale';
+    fetchStatus(); fetchLogs();
   }
 
   async function sendWelcome() {
@@ -450,23 +458,23 @@
       const r = await fetch('/api/send-welcome', { method: 'POST', headers: authHeaders() });
       const d = await r.json();
       if (d.ok) toast('👋 Boas-vindas enviadas!', '#6366f1');
-      else      { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
-    } catch(e) { toast('❌ Falha na requisição', '#ef4444'); }
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
     btn.disabled = false; btn.textContent = '👋 Enviar Boas-Vindas';
     fetchLogs();
   }
 
   async function sendBoticario() {
     const btn = $('btn-send-boticario');
-    btn.disabled = true; btn.textContent = 'Enviando...';
+    btn.disabled = true; btn.textContent = 'Enfileirando...';
     try {
       const r = await fetch('/api/send-boticario', { method: 'POST', headers: authHeaders() });
       const d = await r.json();
-      if (d.ok) toast(`🌸 Oferta Boticário Enviada: ${d.product}`, '#ec4899');
-      else      { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
-    } catch(e) { toast('❌ Falha na requisição', '#ef4444'); }
+      if (d.ok) toast(`🌸 Oferta Boticário enfileirada: ${d.product}`, '#ec4899');
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
     btn.disabled = false; btn.textContent = '🌸 Disparar O Boticário';
-    fetchLogs();
+    fetchStatus(); fetchLogs();
   }
 
   async function runCrawler() {
@@ -476,20 +484,13 @@
     try {
       const r = await fetch('/api/crawler/run', { method: 'POST', headers: authHeaders() });
       const d = await r.json();
-      if (d.ok) {
-        toast(`✅ Crawler adicionou ${d.count} ofertas à fila!`, '#10b981');
-      } else {
-        toast(`❌ Erro: ${d.error}`, '#ef4444');
-        handleAuthError(d);
-      }
-    } catch(e) {
-      toast('❌ Falha ao acionar crawler', '#ef4444');
-    }
+      if (d.ok) toast(`✅ Crawler adicionou ${d.count} ofertas à fila!`, '#10b981');
+      else { toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha ao acionar crawler', '#ef4444'); }
     btn.disabled = false; btn.textContent = '🕷️ Executar Crawler de Ofertas';
     fetchStatus(); fetchLogs();
   }
 
-  // Poll a cada 3 segundos
   fetchStatus(); fetchLogs();
   setInterval(fetchStatus, 3000);
   setInterval(fetchLogs, 5000);

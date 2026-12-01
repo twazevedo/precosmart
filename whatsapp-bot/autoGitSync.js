@@ -1,21 +1,25 @@
 /**
- * @file autoGitSync.js — Sincronizador Automático com GitHub a cada 1 Hora
- * @description Monitora o repositório local e envia automaticamente commits e pushes
- * a cada 60 minutos caso haja arquivos modificados (catálogos, ofertas, cupons).
+ * @file autoGitSync.js — Sincronizador Opcional com GitHub (Opt-In Seguro)
+ * @description Desativado por padrão em produção para evitar commits automáticos de dados de
+ * runtime no histórico Git e impedir vazamento acidental via `git add -A`.
+ * Só executa se ENABLE_AUTO_GIT_SYNC=true estiver explicitamente configurado no ambiente,
+ * e adiciona APENAS arquivos explicitamente permitidos (nunca session/, backups/ ou .env).
  */
 'use strict';
 
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const path = require('path');
 
 const repoRoot = path.resolve(__dirname, '..');
 
-/**
- * Executa um comando do Git com promise e timeout de segurança.
- */
-function execGit(cmd) {
+// Apenas arquivos de catálogo explicitamente permitidos (jamais usa `git add -A`)
+const ALLOWED_SYNC_PATHS = [
+  'whatsapp-bot/awinDealsData.json',
+];
+
+function execGit(args) {
   return new Promise((resolve) => {
-    exec(cmd, { cwd: repoRoot, timeout: 30000 }, (error, stdout, stderr) => {
+    execFile('git', args, { cwd: repoRoot, timeout: 30000 }, (error, stdout, stderr) => {
       resolve({
         ok: !error,
         code: error?.code || 0,
@@ -26,89 +30,91 @@ function execGit(cmd) {
   });
 }
 
-/**
- * Verifica se há alterações pendentes e envia para o GitHub.
- */
-async function runGitSync() {
+let syncInFlight = false;
+
+async function runGitSync(options = {}) {
+  const force = Boolean(options.force);
+  if (!force && process.env.ENABLE_AUTO_GIT_SYNC !== 'true') {
+    return { ok: true, committed: false, disabled: true, message: 'Auto-sync Git desativado por padrão (ENABLE_AUTO_GIT_SYNC !== true).' };
+  }
+  if (syncInFlight) {
+    return { ok: false, error: 'Sincronização Git já em andamento.' };
+  }
+  syncInFlight = true;
   const timestamp = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
   try {
-    // 1. Verifica se há arquivos modificados ou novos
-    const statusRes = await execGit('git status --porcelain');
+    // Só sincroniza quando estiver na branch main para nunca misturar branches de trabalho
+    const branchRes = await execGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (!branchRes.ok || branchRes.stdout !== 'main') {
+      return { ok: false, error: `Sync bloqueado fora da branch main (branch atual: ${branchRes.stdout || 'desconhecida'})` };
+    }
+
+    const statusRes = await execGit(['status', '--porcelain', '--', ...ALLOWED_SYNC_PATHS]);
     if (!statusRes.ok) {
-      console.warn(`[GitSync ${timestamp}] Falha ao verificar git status: ${statusRes.stderr}`);
       return { ok: false, error: statusRes.stderr };
     }
-
     if (!statusRes.stdout) {
-      console.log(`[GitSync ${timestamp}] Repositório limpo. Nenhuma alteração para subir.`);
-      return { ok: true, committed: false, message: 'Nenhuma alteração pendente' };
+      return { ok: true, committed: false, message: 'Nenhuma alteração pendente nos arquivos permitidos.' };
     }
 
-    console.log(`[GitSync ${timestamp}] Alterações detectadas:\n${statusRes.stdout.substring(0, 300)}...`);
-
-    // 2. Adiciona alterações respeitando o .gitignore
-    const addRes = await execGit('git add -A');
+    const addRes = await execGit(['add', '--', ...ALLOWED_SYNC_PATHS]);
     if (!addRes.ok) {
-      console.error(`[GitSync ${timestamp}] Erro no git add: ${addRes.stderr}`);
       return { ok: false, error: addRes.stderr };
     }
 
-    // 3. Cria o commit com data e hora
-    const commitMsg = `chore(auto-sync): atualização automática de dados e catálogo [${timestamp}]`;
-    const commitRes = await execGit(`git commit -m "${commitMsg}"`);
+    const commitMsg = `chore(catalog-sync): atualização de catálogo [${timestamp}]`;
+    const commitRes = await execGit(['commit', '-m', commitMsg]);
     if (!commitRes.ok && !commitRes.stdout.includes('nothing to commit')) {
-      console.warn(`[GitSync ${timestamp}] Aviso no git commit: ${commitRes.stderr || commitRes.stdout}`);
+      return { ok: false, error: commitRes.stderr || commitRes.stdout };
     }
 
-    // 4. Envia para o GitHub (origin main)
-    console.log(`[GitSync ${timestamp}] Enviando atualizações para o GitHub (origin main)...`);
-    const pushRes = await execGit('git push origin main');
+    const pushRes = await execGit(['push', 'origin', 'main']);
     if (!pushRes.ok) {
-      console.error(`[GitSync ${timestamp}] Erro no git push: ${pushRes.stderr}`);
       return { ok: false, error: pushRes.stderr };
     }
 
-    console.log(`[GitSync ${timestamp}] ✅ Sucesso! Atualizações sincronizadas no GitHub.`);
-    return { ok: true, committed: true, message: 'Atualizações enviadas com sucesso ao GitHub' };
+    console.log(`[GitSync ${timestamp}] ✅ Catálogo sincronizado com segurança no GitHub.`);
+    return { ok: true, committed: true, message: 'Catálogo sincronizado com sucesso.' };
   } catch (err) {
-    console.error(`[GitSync ${timestamp}] Exceção no sync automático:`, err.message);
     return { ok: false, error: err.message };
+  } finally {
+    syncInFlight = false;
   }
 }
 
-/**
- * Inicia o agendador para rodar a cada 1 hora (60 minutos).
- */
 function startHourlyGitSync() {
-  // No tablet (servidor dedicado) o repo so recebe atualizacoes via git pull; commits locais causariam conflito.
-  if (process.env.DISABLE_GIT_SYNC === 'true') { console.log('[GitSync] Desativado (DISABLE_GIT_SYNC=true).'); return; }
+  if (process.env.ENABLE_AUTO_GIT_SYNC !== 'true' || process.env.DISABLE_GIT_SYNC === 'true') {
+    console.log('[GitSync] Desativado por padrão (defina ENABLE_AUTO_GIT_SYNC=true apenas se desejar commits automáticos de catálogo).');
+    return;
+  }
   const ONE_HOUR_MS = 60 * 60 * 1000;
+  console.log('🕒 [GitSync] Agendador opt-in ativado (allowlist segura, 1h).');
 
-  console.log('🕒 [GitSync] Agendador automático ativado: verificando e subindo atualizações a cada 1 hora.');
-
-  // Intervalo recorrente de 1 hora
-  setInterval(() => {
-    runGitSync().catch(err => console.error('[GitSync] Erro no timer de 1 hora:', err.message));
-  }, ONE_HOUR_MS);
+  const scheduleNext = () => {
+    const t = setTimeout(async () => {
+      try {
+        await runGitSync();
+      } catch (err) {
+        console.error('[GitSync] Erro no timer:', err.message);
+      } finally {
+        scheduleNext();
+      }
+    }, ONE_HOUR_MS);
+    t.unref();
+  };
+  scheduleNext();
 }
 
 module.exports = {
   runGitSync,
-  startHourlyGitSync
+  startHourlyGitSync,
+  ALLOWED_SYNC_PATHS
 };
 
-// Se executado diretamente via terminal ou agendador (node autoGitSync.js)
 if (require.main === module) {
-  const isDaemon = process.argv.includes('--daemon') || process.argv.includes('-d');
-  if (isDaemon) {
-    console.log('🚀 [GitSync] Iniciando monitoramento contínuo a cada 1 hora...');
-    runGitSync().then(() => startHourlyGitSync());
-  } else {
-    console.log('⚡ [GitSync] Executando sincronização imediata com o GitHub...');
-    runGitSync().then((res) => {
-      console.log('Resultado:', res);
-      process.exit(res.ok ? 0 : 1);
-    });
-  }
+  runGitSync({ force: true }).then((res) => {
+    console.log('Resultado:', res);
+    process.exit(res.ok ? 0 : 1);
+  });
 }

@@ -1,18 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
 import fs from 'node:fs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const dataDir = path.join(__dirname, '..', 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+const defaultDataDir = path.join(__dirname, '..', 'data');
+const dbPath = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.env.SQLITE_DB_PATH)
+  : path.join(defaultDataDir, 'database.sqlite');
+
+const dbDir = path.dirname(dbPath);
+if (!fs.existsSync(dbDir)) {
+  fs.mkdirSync(dbDir, { recursive: true });
 }
 
-const dbPath = path.join(dataDir, 'database.sqlite');
 export const db = new DatabaseSync(dbPath);
 
 export function initDB() {
@@ -56,29 +59,14 @@ export function initDB() {
   seedInitialData();
 }
 
-function seedInitialData() {
-  const storesCount = db.prepare('SELECT COUNT(*) as count FROM stores').get().count;
-  const hasShopee = db.prepare("SELECT COUNT(*) as count FROM stores WHERE name = 'Shopee'").get().count;
-  
-  if (storesCount > 0 && hasShopee > 0) return;
-
-  console.log('Populando banco com as 5 lojas de Eletrônicos...');
-  
-  // Limpar dados anteriores
-  db.exec('DELETE FROM price_quotes; DELETE FROM products; DELETE FROM stores;');
-  try {
-    db.exec("DELETE FROM sqlite_sequence WHERE name IN ('products', 'stores', 'price_quotes');");
-  } catch (e) {
-    // sqlite_sequence may not exist yet
-  }
-
-  // 1. Inserir as 5 Lojas
-  const insertStore = db.prepare(`
-    INSERT INTO stores (name, type, website, color) VALUES (?, ?, ?, ?)
-  `);
-
-  const storeMap = {};
-  const stores = [
+/**
+ * Seed estritamente idempotente e NÃO-DESTRUTIVO:
+ * - Nunca executa DELETE em tabelas existentes.
+ * - Insere lojas ausentes com INSERT OR IGNORE.
+ * - Só popula produtos/cotações iniciais se o banco ainda estiver vazio (0 produtos).
+ */
+export function seedInitialData() {
+  const defaultStores = [
     ['Mercado Livre', 'online', 'https://www.mercadolivre.com.br', '#FFE600'],
     ['Shopee', 'online', 'https://shopee.com.br', '#EE4D2D'],
     ['KaBuM!', 'online', 'https://www.kabum.com.br', '#FF6500'],
@@ -86,12 +74,25 @@ function seedInitialData() {
     ['AliExpress', 'online', 'https://pt.aliexpress.com', '#FF4747']
   ];
 
-  for (const s of stores) {
-    const res = insertStore.run(s[0], s[1], s[2], s[3]);
-    storeMap[s[0]] = Number(res.lastInsertRowid);
+  const insertStoreIgnore = db.prepare(`
+    INSERT OR IGNORE INTO stores (name, type, website, color) VALUES (?, ?, ?, ?)
+  `);
+  const selectStoreId = db.prepare('SELECT id FROM stores WHERE name = ?');
+
+  const storeMap = {};
+  for (const s of defaultStores) {
+    insertStoreIgnore.run(s[0], s[1], s[2], s[3]);
+    const row = selectStoreId.get(s[0]);
+    if (row) storeMap[s[0]] = Number(row.id);
   }
 
-  // 2. Inserir Produtos Eletrônicos
+  const productsCount = db.prepare('SELECT COUNT(*) as count FROM products').get().count;
+  if (productsCount > 0) {
+    return;
+  }
+
+  console.log('Banco vazio detectado — populando catálogo inicial de Eletrônicos...');
+
   const insertProduct = db.prepare(`
     INSERT INTO products (name, category, brand, barcode, image_url)
     VALUES (?, ?, ?, ?, ?)
@@ -170,63 +171,54 @@ function seedInitialData() {
     productMap[p[0]] = Number(res.lastInsertRowid);
   }
 
-  // 3. Inserir Cotações usando os IDs mapeados
   const insertQuote = db.prepare(`
     INSERT INTO price_quotes (product_id, store_id, price, url, in_stock, quoted_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
 
   const quotesData = [
-    // 1. iPhone 15:
     [productMap['iphone'], storeMap['KaBuM!'], 4699.90, 'https://www.kabum.com.br/busca/iphone-15', 1, '2026-08-31 12:00:00'],
     [productMap['iphone'], storeMap['Mercado Livre'], 4749.00, 'https://lista.mercadolivre.com.br/iphone-15', 1, '2026-08-31 11:30:00'],
     [productMap['iphone'], storeMap['Shopee'], 4799.00, 'https://shopee.com.br/search?keyword=iphone%2015', 1, '2026-08-31 10:00:00'],
     [productMap['iphone'], storeMap['Amazon Brasil'], 4899.00, 'https://www.amazon.com.br/s?k=iphone+15', 1, '2026-08-31 10:30:00'],
     [productMap['iphone'], storeMap['AliExpress'], 5120.00, 'https://pt.aliexpress.com/wholesale?SearchText=iphone+15', 1, '2026-08-31 09:00:00'],
 
-    // 2. PS5 Slim:
     [productMap['ps5'], storeMap['Shopee'], 3499.00, 'https://shopee.com.br/search?keyword=ps5', 1, '2026-08-31 11:00:00'],
     [productMap['ps5'], storeMap['Amazon Brasil'], 3599.00, 'https://www.amazon.com.br/s?k=ps5', 1, '2026-08-31 10:00:00'],
     [productMap['ps5'], storeMap['Mercado Livre'], 3649.00, 'https://lista.mercadolivre.com.br/ps5', 1, '2026-08-31 09:30:00'],
     [productMap['ps5'], storeMap['KaBuM!'], 3699.90, 'https://www.kabum.com.br/busca/ps5', 1, '2026-08-31 12:00:00'],
     [productMap['ps5'], storeMap['AliExpress'], 3890.00, 'https://pt.aliexpress.com/wholesale?SearchText=ps5', 1, '2026-08-31 08:30:00'],
 
-    // 3. RTX 4060:
     [productMap['rtx4060'], storeMap['KaBuM!'], 1899.90, 'https://www.kabum.com.br/busca/rtx-4060', 1, '2026-08-31 12:30:00'],
     [productMap['rtx4060'], storeMap['AliExpress'], 1949.00, 'https://pt.aliexpress.com/wholesale?SearchText=rtx+4060', 1, '2026-08-31 10:00:00'],
     [productMap['rtx4060'], storeMap['Mercado Livre'], 1999.00, 'https://lista.mercadolivre.com.br/rtx-4060', 1, '2026-08-31 11:00:00'],
     [productMap['rtx4060'], storeMap['Amazon Brasil'], 2049.00, 'https://www.amazon.com.br/s?k=rtx+4060', 1, '2026-08-31 09:00:00'],
     [productMap['rtx4060'], storeMap['Shopee'], 2099.00, 'https://shopee.com.br/search?keyword=rtx%204060', 1, '2026-08-31 08:00:00'],
 
-    // 4. Smart TV 55 Samsung:
     [productMap['tv55'], storeMap['Amazon Brasil'], 2499.00, 'https://www.amazon.com.br/s?k=smart+tv+55+samsung', 1, '2026-08-31 10:15:00'],
     [productMap['tv55'], storeMap['Mercado Livre'], 2549.00, 'https://lista.mercadolivre.com.br/smart-tv-55-samsung', 1, '2026-08-31 08:30:00'],
     [productMap['tv55'], storeMap['Shopee'], 2599.00, 'https://shopee.com.br/search?keyword=smart%20tv%2055%20samsung', 1, '2026-08-31 09:00:00'],
     [productMap['tv55'], storeMap['KaBuM!'], 2699.90, 'https://www.kabum.com.br/busca/smart-tv-55-samsung', 1, '2026-08-31 11:00:00'],
     [productMap['tv55'], storeMap['AliExpress'], 2890.00, 'https://pt.aliexpress.com/wholesale?SearchText=smart+tv+55+samsung', 1, '2026-08-31 08:00:00'],
 
-    // 5. Monitor LG 27:
     [productMap['monitor'], storeMap['KaBuM!'], 1099.90, 'https://www.kabum.com.br/busca/ultragear-27', 1, '2026-08-31 12:30:00'],
     [productMap['monitor'], storeMap['Mercado Livre'], 1189.00, 'https://lista.mercadolivre.com.br/ultragear-27', 1, '2026-08-31 11:00:00'],
     [productMap['monitor'], storeMap['Shopee'], 1199.00, 'https://shopee.com.br/search?keyword=ultragear%2027', 1, '2026-08-31 10:00:00'],
     [productMap['monitor'], storeMap['Amazon Brasil'], 1249.00, 'https://www.amazon.com.br/s?k=ultragear+27', 1, '2026-08-31 09:00:00'],
     [productMap['monitor'], storeMap['AliExpress'], 1290.00, 'https://pt.aliexpress.com/wholesale?SearchText=ultragear+27', 1, '2026-08-31 08:00:00'],
 
-    // 6. SSD NVMe 1TB:
     [productMap['ssd'], storeMap['AliExpress'], 289.00, 'https://pt.aliexpress.com/wholesale?SearchText=ssd+nvme+1tb', 1, '2026-08-31 10:00:00'],
     [productMap['ssd'], storeMap['Shopee'], 319.00, 'https://shopee.com.br/search?keyword=ssd%20nvme%201tb', 1, '2026-08-31 09:00:00'],
     [productMap['ssd'], storeMap['KaBuM!'], 349.90, 'https://www.kabum.com.br/busca/ssd-nvme-1tb', 1, '2026-08-31 11:30:00'],
     [productMap['ssd'], storeMap['Mercado Livre'], 359.00, 'https://lista.mercadolivre.com.br/ssd-nvme-1tb', 1, '2026-08-31 10:15:00'],
     [productMap['ssd'], storeMap['Amazon Brasil'], 379.00, 'https://www.amazon.com.br/s?k=ssd+nvme+1tb', 1, '2026-08-31 08:45:00'],
 
-    // 7. Nintendo Switch OLED:
     [productMap['switch'], storeMap['Shopee'], 1999.00, 'https://shopee.com.br/search?keyword=nintendo%20switch%20oled', 1, '2026-08-31 09:00:00'],
     [productMap['switch'], storeMap['Mercado Livre'], 2089.00, 'https://lista.mercadolivre.com.br/nintendo-switch-oled', 1, '2026-08-31 10:00:00'],
     [productMap['switch'], storeMap['Amazon Brasil'], 2149.00, 'https://www.amazon.com.br/s?k=nintendo+switch+oled', 1, '2026-08-31 11:00:00'],
     [productMap['switch'], storeMap['KaBuM!'], 2199.90, 'https://www.kabum.com.br/busca/nintendo-switch-oled', 1, '2026-08-31 12:00:00'],
     [productMap['switch'], storeMap['AliExpress'], 2280.00, 'https://pt.aliexpress.com/wholesale?SearchText=nintendo+switch+oled', 1, '2026-08-31 08:00:00'],
 
-    // 8. Sony WH-1000XM5:
     [productMap['fone'], storeMap['Amazon Brasil'], 2199.00, 'https://www.amazon.com.br/s?k=sony+wh1000xm5', 1, '2026-08-31 10:00:00'],
     [productMap['fone'], storeMap['Mercado Livre'], 2249.00, 'https://lista.mercadolivre.com.br/sony-wh1000xm5', 1, '2026-08-31 11:00:00'],
     [productMap['fone'], storeMap['KaBuM!'], 2299.90, 'https://www.kabum.com.br/busca/sony-wh1000xm5', 1, '2026-08-31 12:00:00'],
