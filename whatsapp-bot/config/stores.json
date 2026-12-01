@@ -226,10 +226,21 @@
       "brandKey": "lauri",
       "dataKey": "lauriDeals",
       "mid": 118977,
-      "feedId": null,
-      "maxItems": 150,
+      "feedId": 109288,
+      "maxItems": 300,
       "name": "Lauri Esporte",
       "domains": ["lauriesporte.com.br", "lauriesporte.com"],
+      "approved": true,
+      "enabled": true
+    },
+    {
+      "brandKey": "fossil",
+      "dataKey": "fossilDeals",
+      "mid": 28169,
+      "feedId": 75321,
+      "maxItems": 350,
+      "name": "Fossil Brasil",
+      "domains": ["fossil.com.br", "fossil.com"],
       "approved": true,
       "enabled": true
     },

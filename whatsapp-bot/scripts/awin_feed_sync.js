@@ -273,15 +273,18 @@ async function discoverFeedIds() {
     // A lista retorna CSV com cabeçalho: "Advertiser ID","Advertiser Name",...,"Feed ID",...
     const rows = csv.parse(raw, { columns: true, skip_empty_lines: true, relax_quotes: true, trim: true });
     const map = {};
+    const counts = {};
 
     for (const row of rows) {
       const mid = parseInt(row['Advertiser ID'] || row['advertiser_id'] || row.merchantId || row.merchant_id || 0, 10);
       const feedId = parseInt(row['Feed ID'] || row['feed_id'] || row.feedId || row.id || 0, 10);
+      const prodCount = parseInt(row['No of products'] || row['no_of_products'] || 0, 10) || 0;
       const status = (row['Membership Status'] || row['membership_status'] || '').toLowerCase();
       if (mid && feedId && (status === 'active' || status === 'joined' || !status)) {
-        // Guarda o feed ID se ainda não tinha ou se tem mais produtos
-        if (!map[mid]) {
+        // Prioriza o feed com mais produtos para o mesmo anunciante
+        if (!map[mid] || prodCount > (counts[mid] || 0)) {
           map[mid] = feedId;
+          counts[mid] = prodCount;
         }
       }
     }
@@ -494,7 +497,8 @@ async function main() {
 
   for (const brandKey of brandsToSync) {
     const cfg = BRAND_FEEDS[brandKey];
-    const feedId = feedIdMap[cfg.mid] || cfg.feedId;
+    // Prioriza o feedId curado em config/stores.json; usa autodiscovery apenas como fallback
+    const feedId = cfg.feedId || feedIdMap[cfg.mid];
 
     const feedProducts = await syncBrand(brandKey, feedId);
     const dataKey      = BRAND_KEY_MAP[brandKey];

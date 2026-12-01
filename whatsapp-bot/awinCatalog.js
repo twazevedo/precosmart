@@ -241,6 +241,12 @@ function getBrandPool(brandKey) {
  */
 function getProductBadge(title = '', advertiser = '', categories = '') {
   const t = `${title} ${advertiser} ${categories}`.toLowerCase();
+  if (t.includes('fossil') || t.includes('relógio fossil') || t.includes('relogio fossil')) {
+    return '⌚ *FOSSIL BRASIL OFICIAL — RELÓGIOS & ACESSÓRIOS* ✨🔥';
+  }
+  if (t.includes('lauri')) {
+    return '🏃 *LAURI ESPORTE OFICIAL — ESPORTE & CALÇADOS* 👟⚡';
+  }
   if (t.includes('giuliana') || t.includes('flores') || t.includes('orquídea') || t.includes('orquidea') || t.includes('buquê') || t.includes('buque') || t.includes('cesta de café') || t.includes('cesta')) {
     return '💐 *GIULIANA FLORES OFICIAL — FLORES & PRESENTES* 🎁✨';
   }
