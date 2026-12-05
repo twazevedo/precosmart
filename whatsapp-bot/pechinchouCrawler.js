@@ -9,7 +9,7 @@
 const axios = require('axios');
 const { AFFILIATE } = require('./catalog');
 const { replaceAffiliateTags, expandUrl, cleanCompetitorArtifacts, isCompetitorUrl, extractCanonicalId } = require('./mirror');
-const { cleanText } = require('./textSanitizer');
+const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { shortenUrl } = require('./linkShortener');
 const { getPechinchouStoreSlugs } = require('./configLoader');
 
@@ -95,7 +95,8 @@ async function formatSinglePromo(p, storeOverride) {
   if (!rawTargetUrl) return null;
 
   const storeName = cleanText(storeOverride || p.store?.name || 'Loja Parceira');
-  const title = cleanText((p.title || 'Oferta').trim());
+  const title = cleanProductTitle((p.title || 'Oferta').trim());
+  if (!title || isForeignOrIncompatibleProduct(title)) return null;
 
   let cleanUrl = rawTargetUrl;
   try {
@@ -200,16 +201,45 @@ async function formatSinglePromo(p, storeOverride) {
   };
 }
 
+async function fetchHtmlWithRetry(url, { timeoutMs = 15000, retries = 1, extraHeaders = {} } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await axios.get(url, {
+        headers: {
+          'User-Agent': getRandomUserAgent(),
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+          ...extraHeaders
+        },
+        timeout: timeoutMs
+      });
+      if (res.status >= 500 && attempt < retries) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      const status = err?.response?.status || 0;
+      const retryable = !status || status >= 500 || status === 429 || err.code === 'ECONNABORTED' || err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT';
+      if (attempt < retries && retryable) {
+        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error('Falha ao buscar página');
+}
+
 async function fetchPechinchouDeals(limit = 10) {
   try {
-    const res = await axios.get(PECHINCHOU_URL, {
-      headers: {
-        'User-Agent': getRandomUserAgent(),
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
-        'Cache-Control': 'no-cache'
-      },
-      timeout: 10000
+    const res = await fetchHtmlWithRetry(PECHINCHOU_URL, {
+      timeoutMs: 15000,
+      retries: 1,
+      extraHeaders: { 'Cache-Control': 'no-cache' }
     });
 
     const html = res.data;
@@ -240,13 +270,7 @@ async function fetchStorePromos(store, limitPerStore) {
   const results = [];
   try {
     const url = `https://pechinchou.com.br/lojas/${store.slug}`;
-    const res = await axios.get(url, {
-      headers: {
-        'User-Agent': getRandomUserAgent(),
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-      },
-      timeout: 10000
-    });
+    const res = await fetchHtmlWithRetry(url, { timeoutMs: 15000, retries: 1 });
     if (res.status !== 200 || typeof res.data !== 'string') return results;
     const m = res.data.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
     if (!m) return results;
@@ -299,5 +323,6 @@ module.exports = {
   parsePriceBRL,
   formatPriceBRL,
   convertMagaluLink,
+  fetchHtmlWithRetry,
   AFFILIATED_STORE_SLUGS
 };

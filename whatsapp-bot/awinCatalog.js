@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { shortenUrl } = require('./linkShortener');
-const { cleanText, cleanPrice } = require('./textSanitizer');
+const { cleanText, cleanPrice, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { fetchOgImage, upgradeToHdImage } = require('./mirror');
 const rotationState = require('./rotationState');
 const { loadSchedulesConfig, getAwinMerchants } = require('./configLoader');
@@ -98,7 +98,7 @@ function sanitizeDealsData(data) {
         }
         if (item.deeplink) item.deeplink = normalizeMlAffiliateUrl(item.deeplink);
         if (item.deeplinkTracking) item.deeplinkTracking = normalizeMlAffiliateUrl(item.deeplinkTracking);
-        if (item.title) item.title = cleanText(item.title);
+        if (item.title) item.title = cleanProductTitle(item.title);
         if (item.description) item.description = cleanText(item.description);
         if (item.advertiser) item.advertiser = cleanText(item.advertiser);
         if (item.priceCurrent) item.priceCurrent = cleanPrice(item.priceCurrent);
@@ -250,7 +250,8 @@ function getBrandPool(brandKey) {
     p.imageUrl &&
     p.imageUrl.startsWith('http') &&
     !brokenImageUrls.has(p.imageUrl) &&
-    !brokenImageUrls.has(String(p.id))
+    !brokenImageUrls.has(String(p.id)) &&
+    !isForeignOrIncompatibleProduct(`${p.title || ''} ${p.description || ''}`)
   );
 }
 
@@ -335,6 +336,38 @@ function getProductBadge(title = '', advertiser = '', categories = '') {
     return '📱 *ACHADINHO TECH & SMART DEVICES* ⌚✨';
   }
   return '🔥 *OFERTA EXCLUSIVA VERIFICADA PREÇOSMART* 🛒⚡';
+}
+
+const DEFAULT_COMMISSION_WEIGHTS = {
+  ml: 2.4,
+  amazon: 2.3,
+  lauri: 2.1,
+  fossil: 2.0,
+  giuliana: 1.9,
+  ninja: 1.9,
+  puma: 1.8,
+  hope: 1.8,
+  clovis: 1.8,
+  nike: 1.7,
+  stanley: 1.6,
+  venancio: 1.6,
+  aliexpress: 1.5,
+  decathlon: 1.2,
+  olympikus: 1.2,
+  mizuno: 1.2,
+  lego: 1.2,
+  kabum: 0.7,
+  lacoste: 0.7,
+  cea: 0.7,
+  havaianas: 0.7,
+  lg: 0.4
+};
+
+function getBrandCommissionWeight(brandKey) {
+  const custom = loadSchedulesConfig().rotation?.brandCommissionWeights || {};
+  const raw = custom[brandKey] ?? DEFAULT_COMMISSION_WEIGHTS[brandKey] ?? 1.0;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : 1.0;
 }
 
 function getRotationRules() {
@@ -425,7 +458,7 @@ async function pickNextProduct() {
     let eligible = cands.filter(c => !st.recentBrands.includes(c.brandKey));
     if (eligible.length === 0) eligible = cands;
 
-    const weights = eligible.map(c => Math.min(c.unsent.length, cap));
+    const weights = eligible.map(c => Math.min(c.unsent.length, cap) * getBrandCommissionWeight(c.brandKey));
     let r = Math.random() * weights.reduce((a, b) => a + b, 0);
     let chosen = eligible[eligible.length - 1];
     for (let i = 0; i < eligible.length; i++) {
@@ -1099,5 +1132,6 @@ module.exports = {
   getAllActiveVouchers,
   formatVoucherList,
   awinMasterData,
-  getNextBrandDeal
+  getNextBrandDeal,
+  getBrandCommissionWeight
 };

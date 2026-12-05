@@ -82,6 +82,7 @@ const {
 } = require('./mirror');
 const { fetchAllGarimpeirosDeals } = require('./garimpeirosCrawler');
 const { fetchPechinchouDeals, fetchAffiliatedStoresDeals } = require('./pechinchouCrawler');
+const { validateOfferBeforeDispatch } = require('./offerValidator');
 const { initDatabase, getMongoClient, closeDatabase, createStore } = require('./db');
 const { useMongoDBAuthState } = require('./mongoAuth');
 const { startHourlyGitSync, stopHourlyGitSync, runGitSync } = require('./autoGitSync');
@@ -296,6 +297,16 @@ async function executeQueuedDelivery(item) {
   if (isCompetitorUrl(rawText)) {
     logEntry('WARN', 'Bloqueado disparo de oferta com link de grupo/canal concorrente residual na fila!');
     return { delivered: 0, skipped: true, reason: 'competitor_url' };
+  }
+
+  // 2.5 Portão de Qualidade Pré-Envio (validação de schema: preço, afiliado, idioma e artefatos)
+  const qualityCheck = validateOfferBeforeDispatch({ ...item, text: rawText });
+  if (!qualityCheck.valid) {
+    logEntry('QUALITY_GATE', `🛑 Oferta bloqueada antes do envio (${qualityCheck.reason}): ${item.title || 'Sem título'}`);
+    if (item._rotationMeta) {
+      unmarkRotationItem(item._rotationMeta).catch(() => {});
+    }
+    return { delivered: 0, skipped: true, reason: `quality_gate:${qualityCheck.reason}` };
   }
 
   // 3. Deduplicação unificada persistente (checagem pré-envio)
@@ -1181,9 +1192,23 @@ app.post('/api/send-custom', requireApiAuth, async (req, res) => {
 
 // ── Rotação Multi-Catálogo (Sempre via DispatchQueue Anti-Ban) ───────────────
 async function pickNextMultiCatalogCandidate() {
-  const turns = loadSchedulesConfig().rotation?.catalogTurns || ['tiktok', 'nike', 'shopee', 'awin', 'magalu'];
+  const turns = loadSchedulesConfig().rotation?.catalogTurns || ['ml', 'amazon', 'awin', 'shopee', 'awin', 'nike', 'tiktok', 'magalu'];
   const idx = ((global.__masterRotTurn = (global.__masterRotTurn || 0) + 1) % turns.length);
   const slot = turns[idx];
+
+  if (slot === 'ml') {
+    try {
+      const ml = await getSpecificMLDeal();
+      if (ml) return ml;
+    } catch (_) {}
+  }
+
+  if (slot === 'amazon') {
+    try {
+      const amz = await getSpecificAmazonDeal();
+      if (amz) return amz;
+    } catch (_) {}
+  }
 
   if (slot === 'tiktok') {
     try {
@@ -1254,9 +1279,18 @@ async function dispatchNextAwinRotation(options = {}) {
 
   try {
     let deal = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       const candidate = await pickNextMultiCatalogCandidate();
       if (!candidate || !candidate.text) continue;
+
+      const qualityCheck = validateOfferBeforeDispatch(candidate);
+      if (!qualityCheck.valid) {
+        logEntry('QUALITY_GATE', `⏭️ Candidato de rotação pulado (${qualityCheck.reason}): ${candidate.title || 'Sem título'}`);
+        if (candidate._rotationMeta) {
+          unmarkRotationItem(candidate._rotationMeta).catch(() => {});
+        }
+        continue;
+      }
 
       const rawUrl = candidate.rawUrl || candidate.url || '';
       const cid = rawUrl ? extractCanonicalId(rawUrl) : null;

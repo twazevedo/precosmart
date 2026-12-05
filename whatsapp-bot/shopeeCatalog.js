@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { shortenUrl } = require('./linkShortener');
-const { cleanText } = require('./textSanitizer');
+const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 
 const SHOPEE_AFFILIATE_ID = process.env.AFFILIATE_SHOPEE || '18361251220';
@@ -123,6 +123,7 @@ function isCuratedDesireProduct(p) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
   if (BANNED_ASCII.test(asciiTitle)) return false;
+  if (isForeignOrIncompatibleProduct(p.title)) return false;
   return true;
 }
 
@@ -161,7 +162,7 @@ function getShopeeProductByIndex(index) {
     id: `shp_${shopid}_${itemid}`,
     shopid,
     itemid,
-    title: cleanText(title),
+    title: cleanProductTitle(title),
     category: cat || 'Achadinhos Shopee',
     shopName: cleanText(shopName) || 'Loja Oficial Shopee',
     salePrice,

@@ -24,7 +24,31 @@
     "voucherCooldownDays": 7,
     "brandShareCap": 0.12,
     "recentBrandsBlock": 3,
-    "catalogTurns": ["tiktok", "nike", "shopee", "awin", "magalu"]
+    "catalogTurns": ["ml", "amazon", "awin", "shopee", "awin", "nike", "tiktok", "magalu"],
+    "brandCommissionWeights": {
+      "ml": 2.4,
+      "amazon": 2.3,
+      "lauri": 2.1,
+      "fossil": 2.0,
+      "giuliana": 1.9,
+      "ninja": 1.9,
+      "puma": 1.8,
+      "hope": 1.8,
+      "clovis": 1.8,
+      "nike": 1.7,
+      "stanley": 1.6,
+      "venancio": 1.6,
+      "aliexpress": 1.5,
+      "decathlon": 1.2,
+      "olympikus": 1.2,
+      "mizuno": 1.2,
+      "lego": 1.2,
+      "kabum": 0.7,
+      "lacoste": 0.7,
+      "cea": 0.7,
+      "havaianas": 0.7,
+      "lg": 0.4
+    }
   },
   "dedup": {
     "ttlHours": 24,
