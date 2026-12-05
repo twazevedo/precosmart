@@ -207,3 +207,32 @@ test('14. Sanitização Rigorosa Anti-Concorrente: Canais WhatsApp, Grupos, Tele
   const resSpam = await processMessageText(msgSpam);
   assert.equal(resSpam, null, 'Mensagem com apenas link de grupo deve retornar null');
 });
+
+test('15. Injeção de Afiliado Mercado Livre: matt_word=azs5603820 e matt_tool=12773754 corretos', async () => {
+  const { replaceAffiliateTags } = require('../mirror');
+  const { getAffiliateUrl } = require('../catalog');
+
+  // 1) Link normal com matt_tool antigo/concorrente deve ser corrigido para matt_word + matt_tool oficiais
+  const rawUrl = 'https://www.mercadolivre.com.br/up/MLBU4500151436?matt_tool=38524122&pdp_filters=item_id%3AMLB4963826183&ua=abc123&tracking_id=xyz';
+  const converted = await replaceAffiliateTags(rawUrl, 'Protetor Solar');
+  const parsed = new URL(converted);
+  assert.equal(parsed.searchParams.get('matt_word'), 'azs5603820', 'matt_word deve ser a etiqueta oficial azs5603820');
+  assert.equal(parsed.searchParams.get('matt_tool'), '12773754', 'matt_tool deve ser o ID numérico oficial 12773754');
+  assert.equal(parsed.searchParams.get('tracking_id'), null, 'tracking_id de terceiro deve ser removido');
+  assert.equal(parsed.searchParams.get('ua'), null, 'parametro ua de share deve ser removido');
+
+  // 2) Próprio link /social/azs5603820 deve ser preservado intacto com matt_word e matt_tool oficiais
+  const ownSocial = 'https://www.mercadolivre.com.br/social/azs5603820?matt_word=azs5603820&matt_tool=12773754&forceInApp=true&ref=TOKEN123';
+  const ownConverted = await replaceAffiliateTags(ownSocial, 'Protetor Solar');
+  const ownParsed = new URL(ownConverted);
+  assert.equal(ownParsed.pathname, '/social/azs5603820', 'Link social próprio deve ser preservado');
+  assert.equal(ownParsed.searchParams.get('ref'), 'TOKEN123', 'Token ref próprio deve ser mantido');
+  assert.equal(ownParsed.searchParams.get('matt_word'), 'azs5603820');
+  assert.equal(ownParsed.searchParams.get('matt_tool'), '12773754');
+
+  // 3) catalog.js getAffiliateUrl para Mercado Livre deve usar matt_word + matt_tool corretos
+  const catUrl = getAffiliateUrl('Mercado Livre', 'Fone Bluetooth');
+  const catParsed = new URL(catUrl);
+  assert.equal(catParsed.searchParams.get('matt_word'), 'azs5603820');
+  assert.equal(catParsed.searchParams.get('matt_tool'), '12773754');
+});

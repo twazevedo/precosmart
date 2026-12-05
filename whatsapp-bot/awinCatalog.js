@@ -71,6 +71,22 @@ function resolveSafeDealUrl(deal) {
   return null;
 }
 
+function normalizeMlAffiliateUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.toLowerCase().includes('mercadolivre.')) {
+    return rawUrl;
+  }
+  try {
+    const u = new URL(rawUrl);
+    const mlWord = process.env.AFFILIATE_ML || 'azs5603820';
+    const mlTool = process.env.AFFILIATE_ML_TOOL || '12773754';
+    u.searchParams.set('matt_word', mlWord);
+    u.searchParams.set('matt_tool', mlTool);
+    return u.toString();
+  } catch (_) {
+    return rawUrl;
+  }
+}
+
 function sanitizeDealsData(data) {
   if (!data || typeof data !== 'object') return { vouchers: [], products: [] };
   for (const key of Object.keys(data)) {
@@ -80,6 +96,8 @@ function sanitizeDealsData(data) {
         if (item.shortUrl && (item.shortUrl.includes('tinyurl.com') || item.shortUrl.includes('viglink'))) {
           delete item.shortUrl;
         }
+        if (item.deeplink) item.deeplink = normalizeMlAffiliateUrl(item.deeplink);
+        if (item.deeplinkTracking) item.deeplinkTracking = normalizeMlAffiliateUrl(item.deeplinkTracking);
         if (item.title) item.title = cleanText(item.title);
         if (item.description) item.description = cleanText(item.description);
         if (item.advertiser) item.advertiser = cleanText(item.advertiser);

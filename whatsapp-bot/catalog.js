@@ -10,6 +10,7 @@ const AFFILIATE = {
   amazon:     process.env.AFFILIATE_AMAZON || 'precosmartapp-20',
   shopee:     process.env.AFFILIATE_SHOPEE || '18361251220',
   ml:         process.env.AFFILIATE_ML     || 'azs5603820',
+  mlTool:     process.env.AFFILIATE_ML_TOOL || '12773754',
   magalu:     process.env.AFFILIATE_MAGALU  || 'precosmartvip',
   boticario:  process.env.AFFILIATE_BOTICARIO || '27065696',
   awin:       process.env.AFFILIATE_AWIN || process.env.AWIN_PUBLISHER_ID || '3077915'
@@ -289,7 +290,7 @@ function getAffiliateUrl(store, title) {
   const affiliateBuilders = {
     'Amazon': (urlEnc) => `https://www.amazon.com.br/s?k=${urlEnc}&s=exact-aware-popularity-rank&tag=${AFFILIATE.amazon}`,
     'Shopee': (urlEnc) => `https://shopee.com.br/search?keyword=${urlEnc}&order=desc&sortBy=sales&utm_source=an_${AFFILIATE.shopee}&utm_medium=affiliates`,
-    'Mercado Livre': (urlEnc) => `https://lista.mercadolivre.com.br/${urlEnc}_OrderId_PRICE*DISCOUNT_NoIndex_True?matt_tool=${AFFILIATE.ml}&matt_word=precosmart`,
+    'Mercado Livre': (urlEnc) => `https://lista.mercadolivre.com.br/${urlEnc}_OrderId_PRICE*DISCOUNT_NoIndex_True?matt_word=${AFFILIATE.ml}&matt_tool=${AFFILIATE.mlTool}`,
     'Magazine Luiza': (urlEnc) => `https://www.magazinevoce.com.br/${storeSlug}/busca/${urlEnc}/?sort=most-popular`,
     'O Boticário': () => `https://minhaloja.boticario.com.br/redirect/${AFFILIATE.boticario}/?origin=boticario&utm_source=portal_bot&utm_medium=precosmart`,
     'Boticário': () => `https://minhaloja.boticario.com.br/redirect/${AFFILIATE.boticario}/?origin=boticario&utm_source=portal_bot&utm_medium=precosmart`,

@@ -280,14 +280,15 @@ app.get('/api/comparison', (req, res) => {
       let finalUrl = q.url;
       const amzTag = process.env.AFFILIATE_AMAZON || '';
       const shpTag = process.env.AFFILIATE_SHOPEE || '';
-      const meliTag = process.env.AFFILIATE_ML || '';
+      const meliWord = process.env.AFFILIATE_ML || '';
+      const meliTool = process.env.AFFILIATE_ML_TOOL || '12773754';
 
       if (finalUrl && finalUrl.includes('amazon.com.br') && amzTag && !finalUrl.includes('tag=')) {
         finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'tag=' + amzTag;
       } else if (finalUrl && finalUrl.includes('shopee.com.br') && shpTag && !finalUrl.includes('aff_id=')) {
         finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'aff_id=' + shpTag;
-      } else if (finalUrl && finalUrl.includes('mercadolivre.com.br') && meliTag && !finalUrl.includes('matt_tool=')) {
-        finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'matt_tool=' + meliTag;
+      } else if (finalUrl && finalUrl.includes('mercadolivre.com.br') && meliWord && !finalUrl.includes('matt_word=')) {
+        finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'matt_word=' + meliWord + '&matt_tool=' + meliTool;
       }
       return { ...q, url: finalUrl };
     });

@@ -422,20 +422,30 @@ async function replaceAffiliateTags(longUrl, productKeyword, depth = 0) {
       return urlObj.toString();
     }
 
-    // 3. Mercado Livre
+    // 3. Mercado Livre (etiqueta oficial = matt_word, ferramenta oficial = matt_tool numérico)
     if (host.includes('mercadolivre.')) {
-      const mlTag = process.env.AFFILIATE_ML || AFFILIATE.ml;
+      const mlWord = process.env.AFFILIATE_ML || AFFILIATE.ml || 'azs5603820';
+      const mlTool = process.env.AFFILIATE_ML_TOOL || AFFILIATE.mlTool || '12773754';
       if (urlObj.pathname.includes('/social/')) {
+        const isOwnSocial =
+          urlObj.pathname.toLowerCase().includes(`/social/${mlWord.toLowerCase()}`) ||
+          (urlObj.searchParams.get('matt_word') || '').toLowerCase() === mlWord.toLowerCase();
+        if (isOwnSocial) {
+          urlObj.searchParams.set('matt_word', mlWord);
+          urlObj.searchParams.set('matt_tool', mlTool);
+          return urlObj.toString();
+        }
         const directML = await resolveMLSocialToDirect(cleanInputUrl, productKeyword);
         if (directML) {
-          return `${directML}?matt_tool=${mlTag}&matt_word=precosmart`;
+          return `${directML}?matt_word=${mlWord}&matt_tool=${mlTool}`;
         }
         return '';
       }
       urlObj.searchParams.delete('ref');
       urlObj.searchParams.delete('tracking_id');
-      urlObj.searchParams.set('matt_tool', mlTag);
-      urlObj.searchParams.set('matt_word', 'precosmart');
+      urlObj.searchParams.delete('ua');
+      urlObj.searchParams.set('matt_word', mlWord);
+      urlObj.searchParams.set('matt_tool', mlTool);
       return urlObj.toString();
     }
 

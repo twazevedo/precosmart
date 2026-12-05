@@ -29,6 +29,8 @@ services:
         value: "precosmartapp-20"
       - key: AFFILIATE_ML
         value: "azs5603820"
+      - key: AFFILIATE_ML_TOOL
+        value: "12773754"
       - key: AFFILIATE_SHOPEE
         value: "18361251220"
       - key: AFFILIATE_MAGALU
