@@ -98,8 +98,10 @@ ${items}
 📲 Compartilhe o grupo com quem ama pagar barato!`;
 }
 
-/** ── Boas-vindas (foco total em benefício e economia) ────────────────────── */
+/** ── Boas-vindas (foco total em benefício, economia e convite compartilhável) ── */
 function buildWelcomeMessage() {
+  const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
+  const inviteUrl = `https://chat.whatsapp.com/${inviteCode}`;
   return `👋 *BEM-VINDO AO GRUPO VIP PREÇOSMART!* 🔥
 
 Aqui você para de pagar caro e recebe em primeira mão:
@@ -110,7 +112,36 @@ Aqui você para de pagar caro e recebe em primeira mão:
 
 💡 *Dica de ouro:* Fixe o grupo no topo e ative as notificações para pegar as ofertas antes de acabarem!
 
-📲 Convide quem também gosta de economizar! 💚`;
+📲 *Convide quem também odeia pagar caro:*
+🔗 ${inviteUrl}`;
+}
+
+/** ── Convite orgânico FOMO (para engajar e gerar indicações no grupo) ──────── */
+function buildGroupInviteMessage() {
+  const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
+  const inviteUrl = `https://chat.whatsapp.com/${inviteCode}`;
+  return `🎁 *CONHECE ALGUÉM QUE ODEIA PAGAR CARO?* 🔥
+
+Aqui no *Grupo VIP PreçoSmart* a entrada é *100% GRATUITA* e todo dia saem achados de até *70% OFF* na Shopee, Mercado Livre e Amazon antes do estoque acabar!
+
+👇 *Encaminhe esse link pra 1 amigo ou familiar economizar hoje também:*
+🔗 ${inviteUrl}
+
+💚 _Quanto mais gente no grupo, mais ofertas exclusivas e cupons a gente consegue liberar!_`;
+}
+
+/** ── Enquete Diária Interativa (WhatsApp Poll nativo) ──────────────────────── */
+function buildDailyEngagementPoll() {
+  return {
+    name: '🔥 O que você quer garimpar hoje no PreçoSmart?',
+    values: [
+      '🛍️ Achadinhos Shopee até R$ 39',
+      '🟡 Ofertas Mercado Livre Full',
+      '📦 Achados Amazon Prime (Frete Grátis)',
+      '🎁 Presentes de Natal até R$ 50'
+    ],
+    selectableCount: 1
+  };
 }
 
 /** ── Flash Sale (vai junto à foto do produto) ─────────────────────────────── */
@@ -191,6 +222,8 @@ module.exports = {
   buildFlashCaption,
   buildMorningMessage,
   buildWelcomeMessage,
+  buildGroupInviteMessage,
+  buildDailyEngagementPoll,
   buildOfferMessage,
   buildFlashSaleMessage,
   buildTikTokShowcaseMessage,

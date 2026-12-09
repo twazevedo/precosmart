@@ -225,6 +225,14 @@
         <button class="btn btn-primary" id="btn-send-boticario" style="background: linear-gradient(135deg, #be185d, #db2777); border: none;" disabled onclick="sendBoticario()">
           🌸 Disparar O Boticário
         </button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-outline" style="flex:1" id="btn-send-poll" disabled onclick="sendPollNow()">📊 Enquete Grupo</button>
+          <button class="btn btn-outline" style="flex:1" id="btn-send-invite" disabled onclick="sendInviteNow()">🎁 Convite Indicação</button>
+        </div>
+        <button class="btn btn-primary" id="btn-insta-pack" style="background: linear-gradient(135deg, #ec4899, #f97316); border: none;" onclick="generateInstaPack()">
+          📸 Gerar Pack Instagram (Stories + Carrossel + Reels)
+        </button>
+        <div id="insta-pack-result" style="display:none; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px; font-size:0.82rem; color:var(--text);"></div>
         <button class="btn btn-outline" id="btn-run-crawler" onclick="runCrawler()">
           🕷️ Executar Crawler de Ofertas
         </button>
@@ -235,6 +243,7 @@
         <hr style="border-color:var(--border); margin:4px 0">
         <div class="schedule-list">
           <div class="schedule-item"><span class="schedule-time">09:00</span><span class="schedule-desc">☀️ Resumo Matinal</span></div>
+          <div class="schedule-item"><span class="schedule-time">09:30</span><span class="schedule-desc">📊 Enquete Interativa no Grupo VIP</span></div>
           <div class="schedule-item"><span class="schedule-time">12:00</span><span class="schedule-desc">📱 Oferta Almoço (Mobile &amp; Casa)</span></div>
           <div class="schedule-item"><span class="schedule-time">14h/15h</span><span class="schedule-desc">🛍️ Shopee Comissão Extra (Open API + 109k)</span></div>
           <div class="schedule-item"><span class="schedule-time">16:00</span><span class="schedule-desc">💻 Produtividade &amp; Periféricos</span></div>
@@ -265,7 +274,7 @@
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border-left: 3px solid var(--green);">
         <strong style="color: #fff;">🔒 Segurança &amp; Autenticação</strong>
         <ul style="list-style: none; margin-top: 10px; font-size: 0.85rem; line-height: 1.8; color: var(--muted);">
-          <li>Comandos no chat WhatsApp: <strong style="color:#10b981">Somente Admin (/shopee, /ml, /amazon, /comissoes)</strong></li>
+          <li>Comandos no chat WhatsApp: <strong style="color:#10b981">Somente Admin (/shopee, /ml, /amazon, /insta, /enquete)</strong></li>
           <li>Armazenamento da chave: <strong style="color:#fff">Apenas nesta aba (sessionStorage)</strong></li>
           <li>Pausar piloto: <strong style="color:#fff">Preserva todas as ofertas na fila</strong></li>
           <li><a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">🔑 Definir / Alterar API_SECRET_KEY</a></li>
@@ -463,7 +472,7 @@
       }
       $('info-alerts').textContent    = d.activeAlerts ?? 0;
 
-      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-shopee', 'btn-send-ml', 'btn-send-amazon', 'btn-send-boticario'];
+      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-shopee', 'btn-send-ml', 'btn-send-amazon', 'btn-send-boticario', 'btn-send-poll', 'btn-send-invite'];
       btns.forEach((id) => { const el = $(id); if (el) el.disabled = !d.connected; });
 
       await fetchQR(d);
@@ -904,6 +913,72 @@
       else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
       fetchStatus(); fetchLogs();
     } catch (_) { toast('❌ Falha ao postar oferta', '#ef4444'); }
+  }
+
+  let lastInstaPack = null;
+
+  async function sendPollNow() {
+    const btn = $('btn-send-poll');
+    btn.disabled = true; btn.textContent = 'Enviando...';
+    try {
+      const r = await fetch('/api/send-poll', { method: 'POST', headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) toast('📊 Enquete interativa enfileirada no Grupo VIP!', '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha ao enviar enquete', '#ef4444'); }
+    btn.disabled = false; btn.textContent = '📊 Enquete Grupo';
+    fetchStatus(); fetchLogs();
+  }
+
+  async function sendInviteNow() {
+    const btn = $('btn-send-invite');
+    btn.disabled = true; btn.textContent = 'Enviando...';
+    try {
+      const r = await fetch('/api/send-invite', { method: 'POST', headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) toast('🎁 Convite de indicação enfileirado no Grupo VIP!', '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha ao enviar convite', '#ef4444'); }
+    btn.disabled = false; btn.textContent = '🎁 Convite Indicação';
+    fetchStatus(); fetchLogs();
+  }
+
+  async function generateInstaPack() {
+    const btn = $('btn-insta-pack');
+    const box = $('insta-pack-result');
+    btn.disabled = true; btn.textContent = '📸 Gerando Stories + Carrossel + Reels...';
+    box.style.display = 'block';
+    box.innerHTML = '<span style="color:var(--muted)">Buscando ofertas ao vivo e renderizando artes HD...</span>';
+    try {
+      const r = await fetch('/api/instagram/generate-pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ count: 4 })
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        box.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Erro ao gerar pack')}</span>`;
+      } else {
+        lastInstaPack = d;
+        box.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <strong style="color:#10b981">✅ Pack Instagram gerado com ${d.dealCount} ofertas reais!</strong>
+            <div style="color:var(--muted); font-size:0.78rem;">
+              📁 Pasta: <code>marketing/instagram-pack/latest/</code> (${d.storyFiles.length} Stories, ${d.carouselFiles.length} Carrossel${d.reelsFile ? ', 1 Reels MP4' : ''})
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+              <button class="btn btn-outline btn-sm" onclick="copyText(lastInstaPack.caption)">📋 Copiar Legenda</button>
+              <button class="btn btn-green btn-sm" onclick="copyText(lastInstaPack.directReply)">💬 Copiar Resposta Direct</button>
+            </div>
+          </div>`;
+        toast('📸 Pack Instagram pronto em marketing/instagram-pack/latest!', '#10b981');
+      }
+    } catch (_) {
+      box.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao gerar pack Instagram.</span>';
+    }
+    btn.disabled = false; btn.textContent = '📸 Gerar Pack Instagram (Stories + Carrossel + Reels)';
+    fetchLogs();
   }
 
   async function sendBoticario() {

@@ -56,6 +56,7 @@
   },
   "dailyCrons": {
     "morningSummary": "0 9 * * *",
+    "dailyPoll": "30 9 * * *",
     "lunchOffer": "0 12 * * *",
     "shopee14h": "0 14 * * *",
     "shopee15h": "0 15 * * *",

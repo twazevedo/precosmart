@@ -51,7 +51,17 @@ const {
   lookupMlItemByUrl
 } = require('./mlApi');
 const { shortenLinksInText } = require('./linkShortener');
-const { buildOfferMessage, buildMorningMessage, buildWelcomeMessage, buildFlashSaleMessage, buildTikTokShowcaseMessage, buildTikTokProductMessage } = require('./formatter');
+const {
+  buildOfferMessage,
+  buildMorningMessage,
+  buildWelcomeMessage,
+  buildGroupInviteMessage,
+  buildDailyEngagementPoll,
+  buildFlashSaleMessage,
+  buildTikTokShowcaseMessage,
+  buildTikTokProductMessage
+} = require('./formatter');
+const { generateDailyInstagramPack } = require('./instagramPack');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
 const { getAllAlerts, checkMatchingAlerts, countTotalAlerts, initAlerts } = require('./alerts');
 const { recordClick, getAnalyticsSummary, initAnalytics } = require('./analytics');
@@ -309,6 +319,38 @@ async function executeQueuedDelivery(item) {
     return { delivered: 0, reason: 'disconnected' };
   }
 
+  // 0. Entrega especial de Enquete Interativa Nativa do WhatsApp (Baileys poll)
+  if (item.type === 'poll' && item.poll && item.poll.name && Array.isArray(item.poll.values) && item.poll.values.length >= 2) {
+    const jidsToSend = getTargetJids().filter((j) => j.endsWith('@g.us'));
+    if (jidsToSend.length === 0) return { delivered: 0, reason: 'no_target_group' };
+    let deliveredCount = 0;
+    for (const targetJid of jidsToSend) {
+      try {
+        const sent = await waSocket.sendMessage(targetJid, {
+          poll: {
+            name: String(item.poll.name),
+            values: item.poll.values.map(String),
+            selectableCount: Number(item.poll.selectableCount) || 1
+          }
+        });
+        if (sent?.key?.id && sent?.message) messageStore.set(sent.key.id, sent);
+        deliveredCount++;
+      } catch (pollErr) {
+        logEntry('WARN', `Falha ao enviar enquete nativa (${pollErr.message}), enviando em texto.`);
+        try {
+          const fallbackTxt = `📊 *${item.poll.name}*\n\n${item.poll.values.map((v, i) => `${i + 1}. ${v}`).join('\n')}`;
+          await waSocket.sendMessage(targetJid, { text: fallbackTxt });
+          deliveredCount++;
+        } catch (_) {}
+      }
+    }
+    if (deliveredCount > 0) {
+      globalThis.__lastDispatchAt = Date.now();
+      logEntry('SENT', `[${item.source || 'POLL'}] Enquete interativa entregue em ${deliveredCount} grupo(s): ${item.poll.name}`);
+    }
+    return { delivered: deliveredCount, reason: deliveredCount > 0 ? 'ok' : 'send_failed' };
+  }
+
   // 1. Normaliza texto ANTES de qualquer checagem (corrige bug deal.caption sem deal.text)
   const rawText = String(item.text || item.caption || '').trim();
   if (!rawText) {
@@ -316,8 +358,12 @@ async function executeQueuedDelivery(item) {
     return { delivered: 0, skipped: true, reason: 'empty_text' };
   }
 
-  // 2. Salvaguarda universal contra links de grupos/canais concorrentes
-  if (isCompetitorUrl(rawText)) {
+  // 2. Salvaguarda universal contra links de grupos/canais concorrentes (libera o próprio convite VIP somente quando explicitamente marcado)
+  let competitorCheckText = rawText;
+  if (item.allowOwnInvite && GROUP_INVITE_CODE) {
+    competitorCheckText = rawText.replace(new RegExp(`(?:https?://)?chat\\.whatsapp\\.com/${GROUP_INVITE_CODE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\s]*`, 'gi'), '');
+  }
+  if (isCompetitorUrl(competitorCheckText)) {
     logEntry('WARN', 'Bloqueado disparo de oferta com link de grupo/canal concorrente residual na fila!');
     return { delivered: 0, skipped: true, reason: 'competitor_url' };
   }
@@ -1084,11 +1130,20 @@ app.post('/api/send-now', requireApiAuth, async (req, res) => {
 });
 
 app.post('/api/send-welcome', requireApiAuth, async (req, res) => {
-  if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado' });
+  if (!isConnected || getTargetJids().length === 0) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
   try {
-    await waSocket.sendMessage(groupJid, { text: buildWelcomeMessage() });
-    logEntry('MANUAL', 'Mensagem de boas-vindas enviada');
-    res.json({ ok: true });
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: buildWelcomeMessage(),
+      title: 'Boas-Vindas Grupo VIP',
+      source: 'MANUAL_WELCOME',
+      force: true,
+      skipDedup: true,
+      skipQualityGate: true,
+      allowOwnInvite: true
+    }, { priority: true, bypassLimit: true });
+    logEntry('MANUAL', 'Mensagem de boas-vindas enfileirada no Grupo VIP');
+    res.json({ ok: true, queued: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1821,6 +1876,55 @@ app.get('/api/amazon/deals', requireApiAuth, async (req, res) => {
   }
 });
 
+// ── Crescimento Orgânico: Enquete Interativa, Convite Indicação & Pack Instagram ──
+app.post('/api/send-poll', requireApiAuth, (req, res) => {
+  if (!isConnected || getTargetJids().length === 0) {
+    return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  }
+  const poll = buildDailyEngagementPoll();
+  dispatchQueue.enqueue({
+    type: 'poll',
+    poll,
+    title: 'Enquete Interativa Diária',
+    source: 'MANUAL_POLL',
+    force: true,
+    skipDedup: true,
+    skipQualityGate: true
+  }, { priority: true, bypassLimit: true });
+  logEntry('MANUAL', '📊 Enquete interativa enfileirada para o Grupo VIP');
+  res.json({ ok: true, queued: true, message: 'Enquete interativa enfileirada no Grupo VIP!', poll });
+});
+
+app.post('/api/send-invite', requireApiAuth, (req, res) => {
+  if (!isConnected || getTargetJids().length === 0) {
+    return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  }
+  dispatchQueue.enqueue({
+    type: 'text',
+    text: buildGroupInviteMessage(),
+    title: 'Convite Indicação Grupo VIP',
+    source: 'MANUAL_INVITE',
+    force: true,
+    skipDedup: true,
+    skipQualityGate: true,
+    allowOwnInvite: true
+  }, { priority: true, bypassLimit: true });
+  logEntry('MANUAL', '🎁 Convite de indicação orgânica enfileirado para o Grupo VIP');
+  res.json({ ok: true, queued: true, message: 'Convite de indicação enfileirado no Grupo VIP!' });
+});
+
+app.post('/api/instagram/generate-pack', requireApiAuth, async (req, res) => {
+  try {
+    const count = Math.min(6, Math.max(2, parseInt(req.body?.count, 10) || 4));
+    const pack = await generateDailyInstagramPack({ count });
+    logEntry('INSTAGRAM', `📸 Pack Instagram diário gerado (${pack.dealCount} ofertas, ${pack.storyFiles.length} Stories, ${pack.carouselFiles.length} Carrossel${pack.reelsFile ? ', Reels MP4' : ''})`);
+    res.json(pack);
+  } catch (err) {
+    logEntry('ERROR', `Erro ao gerar Pack Instagram: ${err.message}`);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Registro enxuto de rotas de marcas parceiras (todas via DispatchQueue + limite seguro)
 const BRAND_TRIGGER_ROUTES = [
   { paths: ['/api/trigger-nike', '/api/send-nike'], store: 'Nike', key: 'nike', fn: getSpecificNikeDeal },
@@ -2140,7 +2244,7 @@ function enqueueScheduledOffer(label, productFn) {
     logEntry('SKIP', `[${label}] Envio automático pausado ou modo noturno ativo`);
     return;
   }
-  if (!isConnected || !groupJid) {
+  if (!isConnected || getTargetJids().length === 0) {
     logEntry('SKIP', `[${label}] Bot offline ou grupo não encontrado`);
     return;
   }
@@ -2175,7 +2279,21 @@ function setupCronJobs() {
       text: buildMorningMessage(),
       title: 'Resumo Matinal',
       source: 'CRON_09h',
-      skipDedup: true
+      skipDedup: true,
+      skipQualityGate: true
+    });
+  });
+
+  // 09:30 — Enquete interativa diária (aumenta engajamento e retenção orgânica no grupo)
+  addCron(crons.dailyPoll || '30 9 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    dispatchQueue.enqueue({
+      type: 'poll',
+      poll: buildDailyEngagementPoll(),
+      title: 'Enquete Interativa Matinal',
+      source: 'CRON_09h30_POLL',
+      skipDedup: true,
+      skipQualityGate: true
     });
   });
 
@@ -2230,7 +2348,8 @@ function setupCronJobs() {
       text: buildTikTokShowcaseMessage(showcaseUrl),
       title: 'Vitrine TikTok Shop',
       source: 'CRON_17h30_TIKTOK',
-      skipDedup: true
+      skipDedup: true,
+      skipQualityGate: true
     });
   });
 
@@ -2255,14 +2374,17 @@ function setupCronJobs() {
     stats.topLinks.slice(0, 5).forEach((l, i) => {
       msgText += `${i + 1}. *${l.title}*\n🔗 ${l.shortUrl || l.targetUrl || ''}\n\n`;
     });
-    msgText += `Amanhã tem mais! Fique de olho no radar. 🎯`;
+    const vipInviteUrl = `https://chat.whatsapp.com/${GROUP_INVITE_CODE}`;
+    msgText += `📲 *Curtiu os achados?* Compartilhe o grupo grátis com 1 amigo:\n🔗 ${vipInviteUrl}\n\nAmanhã tem mais! Fique de olho no radar. 🎯`;
 
     dispatchQueue.enqueue({
       type: 'text',
       text: msgText,
       title: 'Resumo Top 5 Diário',
       source: 'CRON_20h_TOP5',
-      skipDedup: true
+      skipDedup: true,
+      skipQualityGate: true,
+      allowOwnInvite: true
     });
     notifyAdmin('DAILY_REPORT', `Resumo diário enfileirado! Cliques: ${stats.totalClicks} | Links ativos: ${stats.totalLinks}`).catch(() => {});
   });
@@ -2415,7 +2537,11 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `📦 *Amazon Prime (Acelerar 10 vendas):*\n` +
         `• \`/amazon\` — Prévia Amazon Prime barato\n` +
         `• \`/amazon postar\` — Dispara oferta Amazon no Grupo VIP\n` +
-        `• \`/amazon <link>\` — Converte para /dp/ASIN?tag=precosmartapp-20`
+        `• \`/amazon <link>\` — Converte para /dp/ASIN?tag=precosmartapp-20\n\n` +
+        `🚀 *Crescimento Orgânico & Instagram:*\n` +
+        `• \`/enquete\` — Dispara enquete interativa no Grupo VIP\n` +
+        `• \`/convite\` — Dispara convite viral de indicação no Grupo VIP\n` +
+        `• \`/insta\` — Gera Pack Instagram hoje (Stories + Carrossel + Reels + Legenda)`
       );
       return;
     }
@@ -2703,6 +2829,72 @@ async function handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text) {
   }
 }
 
+async function handleOwnerGrowthCommand(sock, msg, remoteJid, text) {
+  const cmdId = msg?.key?.id || `${remoteJid}:${text}:${Math.floor(Date.now() / 5000)}`;
+  if (processedCommandIds.has(cmdId)) return;
+  processedCommandIds.set(cmdId, true);
+
+  const reply = async (body) => {
+    try {
+      await sock.sendMessage(remoteJid, { text: body }, { quoted: msg });
+    } catch (e) {
+      logEntry('WARN', `Falha ao responder comando growth: ${e.message}`);
+    }
+  };
+
+  const trimmed = text.trim();
+  try {
+    if (/^\/enquete$/i.test(trimmed)) {
+      if (getTargetJids().length === 0) return await reply('⚠️ Nenhum grupo VIP configurado.');
+      dispatchQueue.enqueue({
+        type: 'poll',
+        poll: buildDailyEngagementPoll(),
+        title: 'Enquete Interativa Manual',
+        source: 'ADMIN_CMD_POLL',
+        force: true,
+        skipDedup: true,
+        skipQualityGate: true
+      }, { priority: true, bypassLimit: true });
+      await reply('✅ *Enquete interativa enfileirada no Grupo VIP!*');
+      logEntry('ADMIN_CMD', 'Comando /enquete executado');
+      return;
+    }
+
+    if (/^\/convite$/i.test(trimmed)) {
+      if (getTargetJids().length === 0) return await reply('⚠️ Nenhum grupo VIP configurado.');
+      dispatchQueue.enqueue({
+        type: 'text',
+        text: buildGroupInviteMessage(),
+        title: 'Convite Indicação Manual',
+        source: 'ADMIN_CMD_INVITE',
+        force: true,
+        skipDedup: true,
+        skipQualityGate: true,
+        allowOwnInvite: true
+      }, { priority: true, bypassLimit: true });
+      await reply('✅ *Convite de indicação orgânica enfileirado no Grupo VIP!*');
+      logEntry('ADMIN_CMD', 'Comando /convite executado');
+      return;
+    }
+
+    if (/^\/insta(?:\s|$)/i.test(trimmed)) {
+      await reply('📸 *Gerando Pack Instagram de hoje* (4 Stories + Carrossel + Reels MP4 + Legendas)... aguarde ~5s!');
+      const pack = await generateDailyInstagramPack({ count: 4 });
+      await reply(
+        `✅ *PACK INSTAGRAM PRONTO!*\n` +
+        `📁 Pasta: \`marketing/instagram-pack/latest/\`\n` +
+        `🖼️ *${pack.storyFiles.length} Stories* • *${pack.carouselFiles.length} slides Carrossel*${pack.reelsFile ? ' • 🎬 *Reels MP4*' : ''}\n\n` +
+        `📋 *LEGENDA PRONTA (copie e cole):*\n${pack.caption}\n\n` +
+        `💬 *RESPOSTA PRONTA PRO DIRECT (quem comentar "QUERO"):*\n${pack.directReply}`
+      );
+      logEntry('ADMIN_CMD', `Comando /insta gerou pack em ${pack.outputDir}`);
+    }
+  } catch (err) {
+    logEntry('ERROR', `Erro em comando admin growth: ${err.message}`);
+    await reply(`❌ Erro ao executar comando: ${err.message}`);
+  }
+}
+
 async function handleIncomingMessage(sock, msg) {
   if (!msg?.message) return;
 
@@ -2727,7 +2919,7 @@ async function handleIncomingMessage(sock, msg) {
     logEntry('MSG_RECV', `[${isGroup ? 'GRUPO' : 'PRIVADO'}] de: ${senderJid} (fromMe: ${!!msg.key.fromMe}) text: "${text.substring(0, 45)}"`);
   }
 
-  // Comandos rápidos exclusivos do administrador (/shopee, /comissoes, /ml, /amazon) — nunca dispara para membros comuns
+  // Comandos rápidos exclusivos do administrador (/shopee, /comissoes, /ml, /amazon, /enquete, /convite, /insta)
   if (text && isOwnerMessage(msg, remoteJid)) {
     if (/^\/(?:shopee|comiss[oõ]es)(?:\s|$)/i.test(text)) {
       await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
@@ -2735,6 +2927,10 @@ async function handleIncomingMessage(sock, msg) {
     }
     if (/^\/(?:ml|amazon)(?:\s|$)/i.test(text)) {
       await handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text);
+      return;
+    }
+    if (/^\/(?:enquete|convite|insta)(?:\s|$)/i.test(text)) {
+      await handleOwnerGrowthCommand(sock, msg, remoteJid, text);
       return;
     }
   }

@@ -15,7 +15,8 @@
     "crawl:havaianas": "node scripts/crawl_havaianas.js",
     "feed:sync": "node scripts/awin_feed_sync.js",
     "feed:sync:dry": "node scripts/awin_feed_sync.js --dry-run",
-    "test": "node --test test/mirror.test.js test/guardian.test.js test/autoUpdater.test.js test/backup-server.test.js test/sessionLock.test.js test/sessionLock_multiprocess.test.js test/security.test.js test/professional_audit.test.js test/holiday_test.test.js test/hardening.test.js test/quality_gate.test.js test/shopee_api.test.js test/ml_api.test.js"
+    "insta:pack": "node instagramPack.js",
+    "test": "node --test test/mirror.test.js test/guardian.test.js test/autoUpdater.test.js test/backup-server.test.js test/sessionLock.test.js test/sessionLock_multiprocess.test.js test/security.test.js test/professional_audit.test.js test/holiday_test.test.js test/hardening.test.js test/quality_gate.test.js test/shopee_api.test.js test/ml_api.test.js test/growth_instagram.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

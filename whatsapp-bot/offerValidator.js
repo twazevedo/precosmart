@@ -152,8 +152,15 @@ function validateOfferBeforeDispatch(item, env = process.env) {
     return { valid: false, reason: 'empty_or_too_short_text', warnings };
   }
 
-  // 1. Nunca permite links de grupos/canais concorrentes
-  if (isCompetitorUrl(rawText)) {
+  // 1. Nunca permite links de grupos/canais concorrentes (permite o próprio convite VIP apenas quando explicitamente autorizado)
+  let textForCompetitorCheck = rawText;
+  if (item.allowOwnInvite) {
+    const ownCode = String(env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7').trim();
+    if (ownCode) {
+      textForCompetitorCheck = rawText.replace(new RegExp(`(?:https?://)?chat\\.whatsapp\\.com/${ownCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\s]*`, 'gi'), '');
+    }
+  }
+  if (isCompetitorUrl(textForCompetitorCheck)) {
     return { valid: false, reason: 'competitor_url', warnings };
   }
 
