@@ -23,6 +23,8 @@ const DEFAULTS = {
   // ⚠️ SEGREDOS: defina APENAS nas variáveis de ambiente (.env ou painel de hospedagem)
   AWIN_API_TOKEN: '',
   AWIN_FEED_API_KEY: '',
+  SHOPEE_APP_ID: '',
+  SHOPEE_SECRET: '',
   ML_APP_ID: '',
   ML_SECRET_KEY: '',
   ENABLE_AUTO_GIT_SYNC: 'false',

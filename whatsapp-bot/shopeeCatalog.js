@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { shortenUrl } = require('./linkShortener');
+const { isShopeeApiConfigured, getNextLiveExtraCommissionDeal, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 
@@ -264,10 +265,21 @@ ${priceSection}${installmentLine}📦 _Use seus cupons de Frete Grátis no App d
  * Retorna oferta formatada no padrao do piloto automatico (awinCatalog / dispatchNextAwinRotation)
  */
 async function getSpecificShopeeDeal(index = null) {
+  // Prioriza ofertas ao vivo de alta Comissão Extra (8%–30%+) via Shopee Open API
+  if (index === null && isShopeeApiConfigured()) {
+    try {
+      const liveDeal = await getNextLiveExtraCommissionDeal();
+      if (liveDeal) return liveDeal;
+    } catch (_) {}
+  }
+
   const p = index !== null ? getShopeeProductByIndex(index) : getNextShopeeProduct();
   if (!p || !p.imageUrl) return null;
 
-  const shortUrl = await shortenUrl(p.directAffiliateUrl);
+  const nativeShort = isShopeeApiConfigured()
+    ? await generateShopeeShortLink(p.directUrl, ['precosmart'])
+    : null;
+  const shortUrl = nativeShort || (await shortenUrl(p.directAffiliateUrl));
   const text = buildSmartShopeeCopy(p, shortUrl);
 
   return {
@@ -373,7 +385,10 @@ async function getNextHolidayGiftDeal() {
   const p = getNextHolidayGiftProduct();
   if (!p || !p.imageUrl) return null;
 
-  const shortUrl = await shortenUrl(p.directAffiliateUrl);
+  const nativeShort = isShopeeApiConfigured()
+    ? await generateShopeeShortLink(p.directUrl, ['precosmart', 'natal'])
+    : null;
+  const shortUrl = nativeShort || (await shortenUrl(p.directAffiliateUrl));
   const savings = Math.max(0, Number((p.origPrice - p.salePrice).toFixed(2)));
   const ratingStr = p.rating ? `⭐ *Avaliação:* ${p.rating.toFixed(1)}/5.0 _(Excelente Recomendação)_\n` : '';
   const shopSection = p.shopName ? `🏪 Loja: *${p.shopName} (Shopee)*\n` : `🏪 Loja: *Shopee Oficial*\n`;

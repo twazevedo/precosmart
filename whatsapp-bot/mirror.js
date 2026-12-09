@@ -7,6 +7,7 @@ const { AFFILIATE } = require('./catalog');
 const { evaluateDeal } = require('./dealScore');
 const { extractPriceFromText } = require('./alerts');
 const { getAwinMerchants } = require('./configLoader');
+const { isShopeeApiConfigured, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
 const LRUCache = require('./lruCache');
 
 const urlRegex = /(https?:\/\/[^\s<>]+)/g;
@@ -407,9 +408,17 @@ async function replaceAffiliateTags(longUrl, productKeyword, depth = 0) {
       return urlObj.toString();
     }
 
-    // 2. Shopee
+    // 2. Shopee (prioriza link curto nativo oficial via Open API; fallback an_redir/parametros)
     if (host.includes('shopee.') || host.includes('shope.ee') || host.includes('shp.ee')) {
       const shpId = process.env.AFFILIATE_SHOPEE || AFFILIATE.shopee;
+      if (isShopeeApiConfigured()) {
+        let originForApi = cleanInputUrl;
+        if (host === 's.shopee.com.br' && urlObj.searchParams.has('origin_link')) {
+          originForApi = urlObj.searchParams.get('origin_link') || cleanInputUrl;
+        }
+        const nativeShort = await generateShopeeShortLink(originForApi, ['precosmart']);
+        if (nativeShort) return nativeShort;
+      }
       if (host === 's.shopee.com.br' && urlObj.searchParams.has('origin_link')) {
         urlObj.searchParams.set('affiliate_id', shpId);
         urlObj.searchParams.set('sub_id', 'precosmart');

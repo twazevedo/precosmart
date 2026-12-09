@@ -8,6 +8,7 @@
 
 const https = require('https');
 const LRUCache = require('./lruCache');
+const { isShopeeApiConfigured, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
 
 const shortLinkCache = new LRUCache({ maxSize: 2500, ttlMs: 24 * 60 * 60 * 1000 });
 
@@ -182,6 +183,23 @@ async function shortenUrl(longUrl) {
         console.error(`[SHORTENER] AWIN LinkBuilder retornou HTTP ${res.status} (token inválido/expirado). Circuit-breaker ativo por 30 min.`);
       }
     }
+  }
+
+  // 1.5 Tentativa Oficial Shopee Affiliate Open API (s.shopee.com.br/XXXXXX)
+  if (isShopeeApiConfigured() && /shopee\.com\.br/i.test(cleanUrl)) {
+    try {
+      let originUrl = cleanUrl;
+      if (cleanUrl.includes('s.shopee.com.br/an_redir')) {
+        const parsed = new URL(cleanUrl);
+        const orig = parsed.searchParams.get('origin_link');
+        if (orig) originUrl = orig;
+      }
+      const nativeShort = await generateShopeeShortLink(originUrl, ['precosmart']);
+      if (nativeShort) {
+        shortLinkCache.set(cleanUrl, nativeShort);
+        return nativeShort;
+      }
+    } catch (_) {}
   }
 
   // 2. Fallback: is.gd 301 limpo para links longos (> 48 chars)

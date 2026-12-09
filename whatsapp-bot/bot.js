@@ -34,6 +34,7 @@ const {
 
 const { PRODUCTS, getRandomProduct, getTopDeals, getProductByCategories, getNextMagaluProduct } = require('./catalog');
 const { getNextShopeeProduct, getShopeeCatalogCount, getSpecificShopeeDeal, getNextHolidayGiftDeal } = require('./shopeeCatalog');
+const { isShopeeApiConfigured, fetchConversionReport, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
 const { shortenLinksInText } = require('./linkShortener');
 const { buildOfferMessage, buildMorningMessage, buildWelcomeMessage, buildFlashSaleMessage, buildTikTokShowcaseMessage, buildTikTokProductMessage } = require('./formatter');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
@@ -752,6 +753,7 @@ app.get('/api/status', (req, res) => res.json({
   activeAlerts: countTotalAlerts(),
   nightMode: isNightQuietHours(),
   shopeeCatalogCount: getShopeeCatalogCount(),
+  shopeeApiEnabled: isShopeeApiConfigured(),
   isAutoPilotActive,
   holidayTest: holidayTestState,
   sessionLocked: globalSessionLock ? globalSessionLock.isOwner : false,
@@ -776,6 +778,7 @@ app.get('/api/admin-status', requireApiAuth, (req, res) => res.json({
   nightMode: isNightQuietHours(),
   hasInstagramWebhook: !!instagramWebhookUrl,
   shopeeCatalogCount: getShopeeCatalogCount(),
+  shopeeApiEnabled: isShopeeApiConfigured(),
   isAutoPilotActive,
   recentLogs: messageLog.slice(0, 20),
   holidayTest: holidayTestState,
@@ -1562,6 +1565,34 @@ app.get('/api/stop-holiday-test', requireApiAuth, (req, res) => {
 app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
   if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
   try {
+    // Prioriza oferta ao vivo com Comissão Extra via Shopee Open API + link curto nativo s.shopee.com.br
+    const liveOrCatalogDeal = await getSpecificShopeeDeal();
+    if (liveOrCatalogDeal && liveOrCatalogDeal.text) {
+      const enqueued = dispatchQueue.enqueue({
+        type: liveOrCatalogDeal.imageUrl ? 'image' : 'text',
+        imageUrl: liveOrCatalogDeal.imageUrl || null,
+        text: liveOrCatalogDeal.text,
+        title: liveOrCatalogDeal.title,
+        store: liveOrCatalogDeal.store || 'Shopee Oficial',
+        url: liveOrCatalogDeal.url,
+        canonicalIds: liveOrCatalogDeal.rawUrl ? [extractCanonicalId(liveOrCatalogDeal.rawUrl)].filter(Boolean) : [],
+        keyword: liveOrCatalogDeal.title,
+        source: 'MANUAL_SHOPEE',
+        force: true
+      }, { priority: true, bypassLimit: true });
+      if (enqueued.accepted) {
+        logEntry('MANUAL', `Achadinho Shopee enfileirado (${liveOrCatalogDeal.store}): ${liveOrCatalogDeal.title}`);
+        return res.json({
+          ok: true,
+          queued: true,
+          message: 'Achadinho Shopee enfileirado na fila anti-ban!',
+          product: liveOrCatalogDeal.title,
+          commissionPct: liveOrCatalogDeal.commissionPct || null,
+          url: liveOrCatalogDeal.url
+        });
+      }
+    }
+
     const fallbackShopee = PRODUCTS.filter((item) => item.quotes.some((q) => q.store === 'Shopee'));
     const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
     if (!p) return res.status(404).json({ error: 'Nenhum produto Shopee encontrado no catálogo' });
@@ -1572,6 +1603,38 @@ app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
   } catch (err) {
     logEntry('ERROR', 'Erro ao disparar Shopee: ' + err.message);
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/shopee/comissoes', requireApiAuth, async (req, res) => {
+  if (!isShopeeApiConfigured()) {
+    return res.status(503).json({ error: 'Shopee Open API não configurada no .env (SHOPEE_APP_ID / SHOPEE_SECRET).' });
+  }
+  try {
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 7));
+    const report = await fetchConversionReport({ days, limit: 50 });
+    res.json({ ok: true, ...report });
+  } catch (err) {
+    logEntry('ERROR', 'Erro ao consultar comissões Shopee: ' + err.message);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.post('/api/shopee/shortlink', requireApiAuth, async (req, res) => {
+  if (!isShopeeApiConfigured()) {
+    return res.status(503).json({ error: 'Shopee Open API não configurada no .env.' });
+  }
+  const originUrl = String(req.body?.url || '').trim();
+  if (!originUrl || !/shopee\.com\.br|shp\.ee|shope\.ee/i.test(originUrl)) {
+    return res.status(400).json({ error: 'Envie uma URL válida da Shopee no campo "url".' });
+  }
+  try {
+    const subIds = Array.isArray(req.body?.subIds) ? req.body.subIds : ['precosmart'];
+    const shortLink = await generateShopeeShortLink(originUrl, subIds);
+    if (!shortLink) return res.status(502).json({ error: 'Não foi possível gerar link curto na Shopee Open API.' });
+    res.json({ ok: true, shortLink });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
   }
 });
 

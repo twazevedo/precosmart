@@ -45,6 +45,10 @@ services:
         sync: false
       - key: AWIN_FEED_API_KEY
         sync: false
+      - key: SHOPEE_APP_ID
+        sync: false
+      - key: SHOPEE_SECRET
+        sync: false
       - key: ADMIN_ALERT_WEBHOOK_URL
         sync: false
       - key: ENCRYPTION_KEY
