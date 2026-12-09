@@ -511,18 +511,38 @@ async function buildReelsMp4FromStories(storyPaths, outMp4Path) {
   fs.writeFileSync(listFile, lines.join('\n'), 'utf8');
 
   try {
-    await execFileAsync('ffmpeg', [
+    const baseArgs = [
       '-y',
       '-f', 'concat',
       '-safe', '0',
       '-i', listFile,
-      '-vf', 'fps=30,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p',
-      '-c:v', 'libx264',
-      '-preset', 'fast',
-      '-crf', '22',
-      '-movflags', '+faststart',
-      outMp4Path
-    ], { timeout: 45000 });
+      '-vf', 'fps=30,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p'
+    ];
+    try {
+      await execFileAsync('ffmpeg', [
+        ...baseArgs,
+        '-c:v', 'h264_nvenc',
+        '-preset', 'p6',
+        '-tune', 'hq',
+        '-rc', 'vbr',
+        '-cq', '21',
+        '-b:v', '5M',
+        '-maxrate', '8M',
+        '-spatial-aq', '1',
+        '-temporal-aq', '1',
+        '-movflags', '+faststart',
+        outMp4Path
+      ], { timeout: 30000 });
+    } catch (_) {
+      await execFileAsync('ffmpeg', [
+        ...baseArgs,
+        '-c:v', 'libx264',
+        '-preset', 'fast',
+        '-crf', '22',
+        '-movflags', '+faststart',
+        outMp4Path
+      ], { timeout: 45000 });
+    }
     return fs.existsSync(outMp4Path) ? outMp4Path : null;
   } catch (_) {
     return null;
