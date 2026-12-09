@@ -384,6 +384,7 @@ async function fetchExtraCommissionOffers(options = {}) {
 
   const keyword = typeof options.keyword === 'string' ? options.keyword.trim() : '';
   const limit = Math.min(50, Math.max(1, Number(options.limit) || 25));
+  const fetchLimit = Math.min(50, Math.max(limit * 3, 25));
   const page = Math.max(1, Number(options.page) || 1);
   const minCommissionRate = options.minCommissionRate !== undefined ? Number(options.minCommissionRate) : 0.08;
   const minRating = options.minRating !== undefined ? Number(options.minRating) : 4.6;
@@ -391,7 +392,7 @@ async function fetchExtraCommissionOffers(options = {}) {
   const minPrice = options.minPrice !== undefined ? Number(options.minPrice) : 14.90;
 
   // sortType: 2 = mais vendidos (evita produtos fantasma de 0 vendas que aparecem em sortType: 5)
-  const args = [`sortType: 2`, `limit: ${limit}`, `page: ${page}`];
+  const args = [`sortType: 2`, `limit: ${fetchLimit}`, `page: ${page}`];
   if (keyword) {
     args.unshift(`keyword: ${JSON.stringify(keyword)}`);
     if (options.isAMSOffer !== false) args.push(`isAMSOffer: true`);
@@ -446,7 +447,7 @@ async function fetchExtraCommissionOffers(options = {}) {
       return scoreB - scoreA;
     });
 
-    return filtered;
+    return filtered.slice(0, limit);
   } catch (err) {
     console.warn(`[ShopeeAPI] Falha ao buscar productOfferV2 (${keyword || 'geral'}): ${err.message}`);
     return [];
@@ -461,10 +462,11 @@ async function fetchTopCommissionShops(options = {}) {
 
   const keyword = typeof options.keyword === 'string' ? options.keyword.trim() : '';
   const limit = Math.min(30, Math.max(1, Number(options.limit) || 15));
+  const fetchLimit = Math.min(50, Math.max(limit * 3, 25));
   const minRating = options.minRating !== undefined ? Number(options.minRating) : 4.7;
   const minCommissionRate = options.minCommissionRate !== undefined ? Number(options.minCommissionRate) : 0.08;
 
-  const args = [`sortType: 2`, `limit: ${limit}`, `page: 1`];
+  const args = [`sortType: 2`, `limit: ${fetchLimit}`, `page: 1`];
   if (keyword) args.unshift(`keyword: ${JSON.stringify(keyword)}`);
 
   const query = `{
@@ -490,7 +492,8 @@ async function fetchTopCommissionShops(options = {}) {
         offerLink: s.offerLink || '',
         originalLink: s.originalLink || ''
       }))
-      .filter((s) => s.shopName && s.rating >= minRating && s.commissionRate >= minCommissionRate && s.offerLink);
+      .filter((s) => s.shopName && s.rating >= minRating && s.commissionRate >= minCommissionRate && s.offerLink)
+      .slice(0, limit);
   } catch (err) {
     console.warn(`[ShopeeAPI] Falha ao buscar shopOfferV2: ${err.message}`);
     return [];
