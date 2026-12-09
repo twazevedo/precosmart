@@ -521,49 +521,40 @@ async function pickVoucher() {
 }
 
 function formatStandardProductDeal(p, img, shortUrl, rawUrl, rotationMeta = null) {
-  const urgencyHeaders = [
-    '🚨 *ACHADO EXCLUSIVO • PREÇO CAIU!* 💥',
-    '🔥 *CORRE QUE TÁ VALENDO MUITO!* ⚡',
-    '⚡ *OFERTA RELÂMPAGO • ESTOQUE LIMITADO!* 🛒',
-    '💥 *PREÇO DERRETEU • APROVEITE!* 🎯',
-    '🏷️ *OPORTUNIDADE DO DIA PREÇOSMART!* ⭐'
-  ];
-  const hook = urgencyHeaders[Math.floor(Math.random() * urgencyHeaders.length)];
-
   const storeName = p.advertiser
     ? (p.advertiser.endsWith('Oficial') ? p.advertiser : `${p.advertiser} Oficial`)
     : 'PreçoSmart Oficial';
 
+  const cleanDiscount = (p.discount || '').replace(/\s*off\s*$/i, '').trim();
+  const discountBadge = cleanDiscount ? ` *(-${cleanDiscount} OFF)*` : '';
+
   let priceSection = '';
   if (p.priceOriginal && p.priceCurrent) {
-    priceSection = `📉 De: ~${p.priceOriginal}~\n💥 *POR APENAS: ${p.priceCurrent}*\n`;
+    priceSection = `📉 De ~${p.priceOriginal}~ → 🔥 *POR ${p.priceCurrent}*${discountBadge}\n`;
   } else if (p.priceCurrent) {
-    priceSection = `💥 *POR APENAS: ${p.priceCurrent}*\n`;
+    priceSection = `🔥 *POR APENAS: ${p.priceCurrent}*${discountBadge}\n`;
   } else {
-    priceSection = `💥 *Preço promocional exclusivo no Pix ou Parcelado*\n`;
+    priceSection = `🔥 *Condição promocional exclusiva no Pix ou Parcelado*${discountBadge}\n`;
   }
 
-  const cleanDiscount = (p.discount || '').replace(/\s*off\s*$/i, '').trim();
-  const discountBadge = cleanDiscount ? ` 🎯 (${cleanDiscount} OFF)` : '';
   const couponSection = p.code ? `🎟️ *Cupom:* \`${p.code}\` _(toque para copiar)_\n` : '';
   let desc = p.description ? p.description.trim() : '';
-  if (desc.length > 140) {
-    desc = desc.substring(0, 137).replace(/\s+\S*$/, '') + '...';
+  if (desc.length > 120) {
+    desc = desc.substring(0, 117).replace(/\s+\S*$/, '') + '...';
   }
-  const descSection = desc ? `💡 _${desc}_\n\n` : '\n';
+  const descSection = desc ? `💡 _${desc}_\n` : '';
 
   const badge = getProductBadge(p.title, p.advertiser, p.categories);
   const text = `${badge}
-${hook}
 
-🛒 *${p.title.trim()}*${discountBadge}
-🏪 Loja: *${storeName}*
+🛒 *${p.title.trim()}*
 
-${priceSection}${couponSection}${descSection}👉 *COMPRE COM DESCONTO AQUI:*
+${priceSection}🏪 ${storeName}
+${couponSection}${descSection}
+👇 *GARANTA COM DESCONTO AGORA:*
 🔗 ${shortUrl}
 
-⚡ _Preço e estoque podem variar a qualquer momento._
-🛡️ _Compra 100% segura e garantida pela loja oficial._`;
+⏳ _Estoque limitado — preço sujeito a alteração a qualquer momento!_`;
 
   return {
     type: 'product',
@@ -607,15 +598,14 @@ async function getNextAwinDeal() {
 
       const text = `${header}
 ${codeSection}
-🏪 Loja: *${v.advertiser || 'KaBuM! Oficial'}*
-📝 *Benefício:* ${v.description}
+🏪 *${v.advertiser || 'KaBuM! Oficial'}*
+✨ ${v.description}
 
-👉 *ATIVE SEU DESCONTO PELO LINK:*
+👇 *ATIVE SEU DESCONTO AGORA:*
 🔗 ${shortUrl}
 
 ${howToUse}
-⚡ _Preço e cupons sujeitos a limite de uso da loja._
-🛡️ _Oferta oficial auditada pela equipe PreçoSmart._`;
+⏳ _Uso limitado — aproveite antes que o cupom expire!_`;
 
       return {
         type: v.type || 'voucher',
@@ -697,22 +687,34 @@ async function buildSpecificAwinBrandDeal({
     try { imageUrl = await fetchOgImage(p.deeplink || fallbackUrl); } catch (_) {}
   }
 
+  const cleanDisc = (p.discount || '').replace(/\s*off\s*$/i, '').trim();
+  const discTag = cleanDisc ? ` *(-${cleanDisc} OFF)*` : '';
   const priceSection = p.priceOriginal && p.priceCurrent
-    ? `💵 *Preço:* De ~${p.priceOriginal}~ por apenas *${p.priceCurrent}*\n`
-    : (p.priceCurrent ? `💵 *Preço:* *${p.priceCurrent}*\n` : `💰 *Condição:* Desconto exclusivo no Pix ou Parcelado\n`);
-  const discountSection = p.discount ? `🔥 *Desconto:* ${p.discount}\n` : '';
+    ? `📉 De ~${p.priceOriginal}~ → 🔥 *POR ${p.priceCurrent}*${discTag}\n`
+    : (p.priceCurrent ? `🔥 *POR APENAS: ${p.priceCurrent}*${discTag}\n` : `🔥 *Desconto exclusivo no Pix ou Parcelado*${discTag}\n`);
   const couponCode = (p.code && p.code.trim()) || defaultCoupon;
-  const couponSection = couponCode ? `🏷️ *Cupom:* \`${couponCode}\` (insira no carrinho)\n` : '';
-  const descSection = p.description ? `📝 ${p.description}\n\n` : '';
+  const couponSection = couponCode ? `🎟️ *Cupom:* \`${couponCode}\` _(toque para copiar)_\n` : '';
+  const descSection = p.description ? `💡 _${String(p.description).trim().slice(0, 120)}_\n` : '';
+
+  const compactFooter = String(footerLines || '')
+    .split('\n')
+    .filter((l) => !/^⚠️\s*\*?Aviso/i.test(l.trim()))
+    .join('\n')
+    .trim();
+  const urgencyFooter = compactFooter
+    ? `${compactFooter}\n⏳ _Poucas unidades nesse valor — garanta antes que suba!_`
+    : `⏳ _Poucas unidades nesse valor — garanta antes que suba!_`;
 
   const text = `${headerLine}
 
-🏷️ *${p.title}*
-🏪 *Loja:* ${storeLabel}
-${priceSection}${discountSection}${couponSection}${descSection}${ctaLine}
-👉 ${shortUrl}
+🛒 *${p.title}*
 
-${footerLines}`;
+${priceSection}🏪 ${storeLabel}
+${couponSection}${descSection}
+${ctaLine}
+🔗 ${shortUrl}
+
+${urgencyFooter}`;
 
   return {
     type: 'product',
@@ -763,9 +765,9 @@ async function getSpecificNikeDeal(index = null) {
     mid: '17652',
     fallbackUrl: 'https://www.nike.com.br',
     storeLabel: 'Nike Brasil Oficial',
-    headerLine: '👟 *OFERTA OFICIAL NIKE BRASIL!* ⚡',
-    ctaLine: '🛒 *Garanta o seu no link oficial:*',
-    footerLines: '🚚 *Frete oficial com entrega garantida e produto 100% original.*\n⚠️ *Aviso:* Estoque e numerações limitadas na Nike Brasil. Oferta verificada pelo PreçoSmart.'
+    headerLine: '👟 *NIKE BRASIL COM DESCONTO — CORRE QUE ESGOTA!* ⚡',
+    ctaLine: '👇 *GARANTA O SEU NO SITE OFICIAL NIKE:*',
+    footerLines: '✅ _100% original com entrega oficial Nike Brasil._'
   });
 }
 
@@ -779,9 +781,9 @@ async function getSpecificAmazonDeal(index = 0) {
     mid: 'amazon',
     fallbackUrl: 'https://www.amazon.com.br',
     storeLabel: 'Amazon Brasil Oficial',
-    headerLine: '📦 *OFERTA OFICIAL AMAZON BRASIL!* ⚡',
-    ctaLine: '🛒 *Compre com desconto garantido na Amazon:*',
-    footerLines: '🚚 *Frete Grátis com Amazon Prime e garantia de entrega rápida.*\n⚠️ *Aviso:* Preço promocional sujeito a alteração a qualquer momento. Oferta oficial verificada pelo PreçoSmart.'
+    headerLine: '📦 *PREÇO BAIXOU NA AMAZON BRASIL!* ⚡',
+    ctaLine: '👇 *GARANTA COM DESCONTO NA AMAZON:*',
+    footerLines: '🚚 _Frete Grátis com Amazon Prime + entrega rápida._'
   });
 }
 
@@ -795,9 +797,9 @@ async function getSpecificMLDeal(index = 0) {
     mid: 'mercadolivre',
     fallbackUrl: 'https://www.mercadolivre.com.br',
     storeLabel: 'Mercado Livre Oficial',
-    headerLine: '🟡 *OFERTA OFICIAL MERCADO LIVRE!* ⚡',
-    ctaLine: '🛒 *Compre pelo link verificado do Mercado Livre:*',
-    footerLines: '🚚 *Entrega Full mais rápida do Brasil e compra 100% garantida.*\n⚠️ *Aviso:* Preço promocional sujeito a alteração a qualquer momento. Oferta oficial verificada pelo PreçoSmart.'
+    headerLine: '🟡 *ACHADO NO MERCADO LIVRE • ENTREGA RÁPIDA!* ⚡',
+    ctaLine: '👇 *PEGUE NO MERCADO LIVRE ANTES QUE ACABE:*',
+    footerLines: '⚡ _Entrega Full mais rápida do Brasil + compra garantida._'
   });
 }
 

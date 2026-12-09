@@ -215,50 +215,51 @@ function getNextShopeeProduct() {
 }
 
 /**
- * Gera o cabecalho inteligente e selos de conversao de acordo com o perfil da oferta
+ * Gera copy de alta conversão (direct-response mobile) de acordo com o perfil da oferta Shopee
  */
 function buildSmartShopeeCopy(p, shortUrl) {
   const savings = Math.max(0, Number((p.origPrice - p.salePrice).toFixed(2)));
-  const hasDiscount = savings >= 1 && p.discPct > 0;
+  const hasDiscount = savings >= 1 && p.discPct >= 5;
 
-  let header = '🛍️ *ACHADINHO OFICIAL SHOPEE — DIRETO NO APP* 🔥⚡';
+  let header = '🔥 *ACHADINHO SHOPEE COM PREÇO LÁ EMBAIXO!* ⚡';
   if (p.salePrice <= 29.90) {
-    header = '🪙 *ACHADINHO BARATINHO — MENOS DE R$ 29 NA SHOPEE!* 🔥⚡';
+    header = `🪙 *ACHADINHO DE ${brl(p.salePrice)} NA SHOPEE!* 🔥`;
   } else if (p.discPct >= 45) {
-    header = `🚨 *METADE DO PREÇO NA SHOPEE — ${p.discPct}% OFF!* 💥⚡`;
+    header = `🚨 *METADE DO PREÇO NA SHOPEE (-${p.discPct}% OFF)!* 💥`;
   } else if (p.rating >= 4.9) {
-    header = `🏆 *CAMPEÃO DE AVALIAÇÕES (${p.rating.toFixed(1)}/5.0) NA SHOPEE!* ⭐🔥`;
+    header = `🏆 *NOTA ${p.rating.toFixed(1)}/5 NA SHOPEE • SUPER RECOMENDADO!* ⭐`;
+  } else if (p.discPct >= 25) {
+    header = `💥 *DESCONTÃO NA SHOPEE (-${p.discPct}% OFF)!* ⚡`;
   }
 
-  let priceSection = `💥 *POR APENAS: ${brl(p.salePrice)}*\n`;
-  if (hasDiscount) {
-    priceSection =
-      `📉 De: ~${brl(p.origPrice)}~\n` +
-      `💥 *POR APENAS: ${brl(p.salePrice)}* 🎯 (${p.discPct}% OFF)\n` +
-      `💰 *Você economiza: ${brl(savings)} na hora!*\n`;
-  }
-
-  let installmentLine = '';
+  let installmentInline = '';
   if (p.salePrice >= 60) {
     const maxParcels = Math.min(12, Math.max(2, Math.floor(p.salePrice / 20)));
-    const parcelValue = brl(p.salePrice / maxParcels);
-    installmentLine = `💳 _ou em até ${maxParcels}x de ${parcelValue} no cartão pelo App_\n`;
+    installmentInline = ` • 💳 até ${maxParcels}x de ${brl(p.salePrice / maxParcels)}`;
   }
 
-  const ratingSection = p.rating >= 4.5 ? `⭐ *Avaliação:* ${p.rating.toFixed(1)}/5.0 _(Compra Verificada)_\n` : '';
-  const shopSection = p.shopName ? `🏪 Loja: *${p.shopName} (Shopee)*\n` : `🏪 Loja: *Shopee Oficial*\n`;
+  let priceBlock = `🔥 *POR APENAS: ${brl(p.salePrice)}*${installmentInline}\n`;
+  if (hasDiscount) {
+    priceBlock =
+      `📉 De ~${brl(p.origPrice)}~ → 🔥 *POR ${brl(p.salePrice)}* *(-${p.discPct}% OFF)*\n` +
+      `💰 *Economia na hora: ${brl(savings)}*${installmentInline}\n`;
+  }
+
+  const proofParts = [];
+  if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (Verificado)`);
+  proofParts.push(`🏪 ${p.shopName || 'Shopee Oficial'}`);
+  const proofLine = `${proofParts.join(' • ')}\n`;
 
   return `${header}
 
 🛒 *${p.title}*
-${shopSection}${ratingSection}
-${priceSection}${installmentLine}📦 _Use seus cupons de Frete Grátis no App da Shopee!_
 
-👉 *COMPRE COM DESCONTO AQUI:*
+${priceBlock}${proofLine}🎟️ _Ative seu cupom de Frete Grátis no App da Shopee!_
+
+👇 *PEGUE NO APP ANTES QUE ACABE:*
 🔗 ${shortUrl}
 
-⚡ _Preço e estoque podem variar a qualquer momento._
-🛡️ _Compra 100% segura com Garantia Shopee._`;
+⏳ _Poucas unidades nesse valor — pode subir a qualquer minuto!_`;
 }
 
 /**
@@ -391,24 +392,25 @@ async function getNextHolidayGiftDeal() {
     : null;
   const shortUrl = nativeShort || (await shortenUrl(p.directAffiliateUrl));
   const savings = Math.max(0, Number((p.origPrice - p.salePrice).toFixed(2)));
-  const ratingStr = p.rating ? `⭐ *Avaliação:* ${p.rating.toFixed(1)}/5.0 _(Excelente Recomendação)_\n` : '';
-  const shopSection = p.shopName ? `🏪 Loja: *${p.shopName} (Shopee)*\n` : `🏪 Loja: *Shopee Oficial*\n`;
+  const proofParts = [];
+  if (p.rating) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5*`);
+  proofParts.push(`🏪 ${p.shopName || 'Shopee Oficial'}`);
+  const hasDisc = savings >= 1 && p.discPct >= 5;
+  const priceBlock = hasDisc
+    ? `📉 De ~${brl(p.origPrice)}~ → 🔥 *POR ${brl(p.salePrice)}* *(-${p.discPct}% OFF)*\n💰 *Economia de ${brl(savings)} no presente!*\n`
+    : `🔥 *POR APENAS: ${brl(p.salePrice)}*\n`;
 
-  const text = `🎁 *ESPECIAL DE NATAL — PRESENTE & AMIGO SECRETO ATÉ R$ 50* 🎄✨
-_(Opção perfeita para presentear com estilo gastando pouco!)_
+  const text = `🎁 *ESPECIAL DE NATAL • PRESENTE POR ${brl(p.salePrice)} NA SHOPEE!* 🎄
 
 🛒 *${p.title}*
-${shopSection}${ratingStr}
-📉 De: ~${brl(p.origPrice)}~
-💥 *POR APENAS: ${brl(p.salePrice)}* 🎯 (${p.discPct}% OFF)
-💰 *Você economiza: ${brl(savings)} no presente!*
-📦 _Dica de Natal: Aproveite os cupons de Frete Grátis no App da Shopee!_
 
-👉 *GARANTA O SEU PRESENTE AQUI:*
+${priceBlock}${proofParts.join(' • ')}
+🎟️ _Perfeito para Natal ou Amigo Secreto — ative Frete Grátis no App!_
+
+👇 *GARANTA ESSE PRESENTE AGORA:*
 🔗 ${shortUrl}
 
-⚡ _Estoque promocional limitado para as festas de fim de ano._
-🛡️ _Compra 100% segura com Garantia Shopee._`;
+⏳ _Estoque promocional limitado — garanta antes de esgotar!_`;
 
   return {
     type: 'holiday_gift',

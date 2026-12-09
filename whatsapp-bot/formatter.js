@@ -27,50 +27,50 @@ function buildOfferCaption(product) {
   const oldPrice = product.history30dAvg;
   const url      = product.directAffiliateUrl || cheapest.url || getAffiliateUrl(cheapest.store, product.title);
 
-  // Frases de efeito de alta conversão
-  const catchphrases = [
-    '🚨 *ACHADO EXCLUSIVO • PREÇO CAIU!* 💥',
-    '🔥 *CORRE QUE TÁ VALENDO MUITO!* ⚡',
-    '⚡ *OFERTA RELÂMPAGO • ESTOQUE LIMITADO!* 🛒',
-    '💥 *PREÇO DERRETEU • APROVEITE!* 🎯',
-    '🏷️ *OPORTUNIDADE DO DIA PREÇOSMART!* ⭐'
-  ];
-
   const savings = oldPrice && oldPrice > final ? Number((oldPrice - final).toFixed(2)) : 0;
-  let catchphrase = catchphrases[Math.floor(Math.random() * catchphrases.length)];
+  const discPct = oldPrice && oldPrice > final ? Math.round((savings / oldPrice) * 100) : 0;
+
+  let catchphrase = '🔥 *CORRE QUE ESSE PREÇO TÁ IMPERDÍVEL!* ⚡';
   if (final > 0 && final <= 29.90) {
-    catchphrase = '🪙 *ACHADINHO BARATINHO • MENOS DE R$ 29!* 🔥⚡';
+    catchphrase = `🪙 *ACHADINHO DE ${brl(final)} • PREÇO LÁ EMBAIXO!* 🔥`;
+  } else if (discPct >= 40) {
+    catchphrase = `🚨 *PREÇO DESPENCOU (-${discPct}% OFF)!* 💥`;
   } else if (product.rating && product.rating >= 4.9) {
-    catchphrase = `🏆 *CAMPEÃO DE AVALIAÇÕES (${Number(product.rating).toFixed(1)}/5.0)!* ⭐🔥`;
+    catchphrase = `🏆 *NOTA ${Number(product.rating).toFixed(1)}/5 • CAMPEÃO DE VENDAS!* ⭐`;
+  } else if (discPct >= 20) {
+    catchphrase = `💥 *OFERTA RELÂMPAGO (-${discPct}% OFF)!* ⚡`;
   }
 
   let instructions = '';
   if (coupon) {
     instructions = `\n🎟️ *Cupom:* \`${coupon.code}\` _(toque para copiar)_`;
   } else if (cheapest.store === 'KaBuM!' || cheapest.store === 'Mercado Livre') {
-    instructions = `\n💳 _Melhor preço no Pix ou parcelado._`;
+    instructions = `\n💳 _Melhor condição no Pix ou parcelado_`;
   }
 
-  const savingsLine = savings >= 1 ? `\n💰 *Você economiza: ${brl(savings)} na hora!*` : '';
-  const ratingLine  = product.rating && product.rating >= 4.5 ? `\n⭐ *Avaliação:* ${Number(product.rating).toFixed(1)}/5.0` : '';
+  const priceBlock = (oldPrice && oldPrice > final)
+    ? `📉 De ~${brl(oldPrice)}~ → 🔥 *POR ${brl(final)}*${discPct >= 5 ? ` *(-${discPct}% OFF)*` : ''}\n💰 *Economia imediata de ${brl(savings)}*`
+    : `🔥 *POR APENAS: ${brl(final)}*`;
+
   const storeDisplay = product.storeLabel || `${cheapest.store} Oficial`;
+  const proofParts = [];
+  if (product.rating && product.rating >= 4.5) proofParts.push(`⭐ *${Number(product.rating).toFixed(1)}/5*`);
+  proofParts.push(`🏪 ${storeDisplay}`);
 
   const dealEval = evaluateDeal(product.title, final, oldPrice);
-  const scoreBadge = dealEval && dealEval.badge ? `\n\n${dealEval.badge}` : '';
+  const scoreBadge = dealEval && dealEval.badge ? `\n${dealEval.badge}` : '';
 
   return `${catchphrase}
 
 ${product.emoji} *${sanitizeForWhatsApp(product.title)}*
-🏪 Loja: *${storeDisplay}*${ratingLine}
 
-📉 De: ~${brl(oldPrice)}~
-💥 *POR APENAS: ${brl(final)}*${savingsLine}${instructions}${scoreBadge}
+${priceBlock}${instructions}
+${proofParts.join(' • ')}${scoreBadge}
 
-👉 *COMPRE COM DESCONTO AQUI:*
+👇 *GARANTA COM DESCONTO AGORA:*
 🔗 ${url}
 
-⚡ _Preço e estoque podem variar a qualquer momento._
-🛡️ _Compra 100% segura e garantida pela loja oficial._`;
+⏳ _Estoque promocional limitado — pode subir a qualquer momento!_`;
 }
 
 /** ── Resumo matinal (texto simples, sem foto) ─────────────────────────────── */
@@ -88,36 +88,29 @@ function buildMorningMessage() {
     return `${medals[i]} ${p.emoji} *${sanitizeForWhatsApp(p.title.split(' ').slice(0, 6).join(' ') + '...')}*\n   💰 ${brl(final)} na ${p.cheapest.store}${coupon ? ` com \`${coupon.code}\`` : ''} (${pct(p.discPct)} OFF)\n   🔗 ${url}`;
   }).join('\n\n');
 
-  return `☀️ *Bom dia! Top 3 Ofertas de Hoje!*
+  return `☀️ *BOM DIA! TOP 3 ACHADOS QUE ESTÃO BOMBANDO HOJE* 🔥
 📅 _${dateStr.charAt(0).toUpperCase() + dateStr.slice(1)}_
 
 ${items}
 
 ━━━━━━━━━━━━━━━━━━━━━━
-💡 Use o cupom destacado para economizar ainda mais!
-📲 Compartilhe com quem também quer economizar!
-🔔 Próxima oferta às *10h*`;
+👇 *Toque nos links acima antes que os estoques acabem!*
+📲 Compartilhe o grupo com quem ama pagar barato!`;
 }
 
-/** ── Boas-vindas (sem menção à extensão) ─────────────────────────────────── */
+/** ── Boas-vindas (foco total em benefício e economia) ────────────────────── */
 function buildWelcomeMessage() {
-  return `👋 *Bem-vindo ao PreçoSmart Ofertas!* 🔥
+  return `👋 *BEM-VINDO AO GRUPO VIP PREÇOSMART!* 🔥
 
-Aqui você recebe automaticamente:
-✅ *Melhores ofertas* em eletrônicos todos os dias
-✅ *Cupons ativos* com o maior desconto disponível
-✅ *Comparativo em tempo real* nas maiores lojas:
-   Magazine Luiza • Amazon • Mercado Livre • Shopee • KaBuM!
-✅ *Anti-Fraude "Metade do Dobro"* — nunca pague errado
-✅ *Flash Deals* quando o estoque está acabando 🚨
+Aqui você para de pagar caro e recebe em primeira mão:
+🔥 *Achadinhos até 70% OFF* na Shopee, Mercado Livre, Amazon, Nike e KaBuM!
+🎟️ *Cupons relâmpago* antes de esgotarem
+🛡️ *Links 100% oficiais* — abre direto no App ou site da loja com garantia
+⚡ *Alertas em tempo real* quando o preço despenca de verdade
 
-⏰ *Horários de envio automático:*
-   🌅 09:55 — Top 3 melhores do dia
-   🔔 10:00 — Oferta #1
-   🔔 18:00 — Oferta #2
-   🌙 21:00 — Oferta #3 ou Flash Sale
+💡 *Dica de ouro:* Fixe o grupo no topo e ative as notificações para pegar as ofertas antes de acabarem!
 
-Divulgue o grupo para seus amigos! 💚`;
+📲 Convide quem também gosta de economizar! 💚`;
 }
 
 /** ── Flash Sale (vai junto à foto do produto) ─────────────────────────────── */
@@ -128,19 +121,24 @@ function buildFlashCaption(product) {
   const final    = coupon ? coupon.finalPrice : cheapest.pix;
   const oldPrice = product.history30dAvg;
   const url      = product.directAffiliateUrl || cheapest.url || getAffiliateUrl(cheapest.store, product.title);
+  const savings  = oldPrice && oldPrice > final ? Number((oldPrice - final).toFixed(2)) : 0;
+  const discPct  = oldPrice && oldPrice > final ? Math.round((savings / oldPrice) * 100) : 0;
 
-  let instructions = '';
-  if (coupon) {
-    instructions = `\n↪️ Aplique o cupom "${coupon.code}" no carrinho.`;
-  }
+  const instructions = coupon ? `\n🎟️ *Cupom:* \`${coupon.code}\` _(use no carrinho)_` : '';
+  const priceLine = (oldPrice && oldPrice > final)
+    ? `📉 De ~${brl(oldPrice)}~ → 🔥 *POR ${brl(final)}*${discPct >= 5 ? ` *(-${discPct}% OFF)*` : ''}\n💰 *Economia de ${brl(savings)} agora!*`
+    : `🔥 *POR APENAS: ${brl(final)}*`;
 
-  return `🚨 FLASH SALE — ESTOQUE LIMITADO
+  return `🚨 *FLASH SALE • CORRE QUE VAI ACABAR!* ⚡
 
-${product.emoji} ${sanitizeForWhatsApp(product.title)}
+${product.emoji} *${sanitizeForWhatsApp(product.title)}*
 
-🔥 DE ${brl(oldPrice)} | POR ${brl(final)}${instructions}
+${priceLine}${instructions}
 
-🔗 ${url}`;
+👇 *GARANTA O SEU AGORA:*
+🔗 ${url}
+
+⏳ _Oferta relâmpago — preço sobe assim que acabar o lote!_`;
 }
 
 // Mantém compatibilidade com chamadas existentes no bot.js
@@ -149,45 +147,42 @@ const buildFlashSaleMessage = (p) => buildFlashCaption(p);
 
 function buildTikTokShowcaseMessage(showcaseUrl) {
   const url = showcaseUrl || process.env.TIKTOK_SHOWCASE_URL || 'https://vt.tiktok.com/ZS9f1p5GPeP6Q-SyLby/';
-  return `✨ *ACHADINHOS EXCLUSIVOS NA NOSSA VITRINE TIKTOK SHOP!* 📱🛍️
+  return `🔥 *OS ACHADINHOS MAIS VIRAIS DO TIKTOK SHOP ESTÃO AQUI!* 📱⚡
 
-Selecionamos a dedo os produtos mais virais e úteis que estão bombando no TikTok com cupons e descontos imperdíveis:
+Separamos só o que tá bombando em vendas com desconto real + cupons ativos no App:
 
-🔥 *Por que conferir a Vitrine PreçoSmart:*
-✅ *Achadinhos virais* testados e de alta avaliação
-✅ *Cupons de desconto* liberados direto no app
-✅ *Frete grátis* em diversos produtos selecionados
-✅ *Compra rápida e 100% segura* pela TikTok Shop
+✅ Produtos virais super bem avaliados
+✅ Cupons de desconto + Frete Grátis liberados no App
+✅ Compra rápida direto pela TikTok Shop
 
-👉 *Toque no link abaixo para abrir a Vitrine e garantir os seus:*
+👇 *ABRA A VITRINE E GARANTA OS SEUS AGORA:*
 🔗 ${url}
 
-⚡ _Corra para aproveitar antes que os cupons e estoques acabem!_`;
+⏳ _Cupons do TikTok Shop acabam rápido — aproveite hoje!_`;
 }
 
 function buildTikTokProductMessage(product) {
   if (!product || !product.title) return '';
   const lines = [
-    `🎵 *ACHADINHO VIRAL DO TIKTOK SHOP!* 📱✨`,
+    `🔥 *ACHADINHO VIRAL DO TIKTOK SHOP!* 📱⚡`,
     ``,
-    `📦 *${product.title}*`,
+    `🛒 *${product.title}*`,
     ``,
   ];
 
-  if (product.oldPrice) {
-    lines.push(`❌ De: ~R$ ${product.oldPrice}~`);
-  }
-  if (product.price) {
-    lines.push(`🔥 *Por apenas: R$ ${product.price}*`);
+  if (product.oldPrice && product.price) {
+    lines.push(`📉 De ~R$ ${product.oldPrice}~ → 🔥 *POR R$ ${product.price}*`);
+  } else if (product.price) {
+    lines.push(`🔥 *POR APENAS: R$ ${product.price}*`);
   }
   if (product.coupon) {
-    lines.push(`🏷️ Cupom: *${product.coupon}*`);
+    lines.push(`🎟️ *Cupom:* \`${product.coupon}\` _(toque para copiar)_`);
   }
   lines.push(``);
-  lines.push(`👉 *Garanta o seu com desconto aqui:*`);
+  lines.push(`👇 *PEGUE NO APP COM DESCONTO:*`);
   lines.push(`🔗 ${product.affiliateUrl}`);
   lines.push(``);
-  lines.push(`⚡ _Preço e cupons sujeitos a alteração no TikTok Shop!_`);
+  lines.push(`⏳ _Preço e cupons do TikTok Shop podem acabar a qualquer minuto!_`);
   return lines.join('\n');
 }
 

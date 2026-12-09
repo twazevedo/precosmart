@@ -1212,8 +1212,8 @@ app.post('/api/send-custom', requireApiAuth, async (req, res) => {
 
   if (finalUrl && !fullText.includes(finalUrl)) {
     fullText = fullText
-      ? `${fullText}\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${finalUrl}\n\n🛡️ _Compra 100% segura e garantida._`
-      : `🔥 *OFERTA RECOMENDADA PREÇOSMART* 🔥\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${finalUrl}\n\n⚡ _Aproveite enquanto durar o estoque!_`;
+      ? `${fullText}\n\n👇 *GARANTA COM DESCONTO AGORA:*\n🔗 ${finalUrl}\n\n⏳ _Estoque limitado — aproveite antes que suba!_`
+      : `🔥 *ACHADO DO MOMENTO • PREÇO PROMOCIONAL!* ⚡\n\n👇 *GARANTA O SEU AGORA:*\n🔗 ${finalUrl}\n\n⏳ _Poucas unidades nesse valor — pode acabar a qualquer minuto!_`;
   }
   if (!fullText.trim()) return res.status(400).json({ error: 'Texto ou URL obrigatório.' });
 

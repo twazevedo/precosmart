@@ -501,52 +501,53 @@ async function fetchTopCommissionShops(options = {}) {
 }
 
 /**
- * Monta copy de alta conversão para ofertas ao vivo da Shopee Open API.
+ * Monta copy de alta conversão (direct-response para WhatsApp mobile) para ofertas ao vivo da Shopee Open API.
+ * Estrutura curta para manter o link visível acima do "Ler mais" e maximizar cliques no App.
  */
 function buildLiveShopeeOfferCopy(p, shortUrl) {
   const savings = Math.max(0, Number((p.origPrice - p.salePrice).toFixed(2)));
   const hasDiscount = savings >= 1 && p.discPct >= 5;
+  const salesLabel = p.sales >= 1000 ? `${(p.sales / 1000).toFixed(1).replace('.0', '')} mil+` : String(p.sales);
 
-  let header = '🛍️ *ACHADINHO OFICIAL SHOPEE — DIRETO NO APP* 🔥⚡';
+  let header = '🔥 *ACHADINHO SHOPEE QUE TÁ VALENDO MUITO!* ⚡';
   if (p.salePrice <= 29.90) {
-    header = '🪙 *ACHADINHO BARATINHO — MENOS DE R$ 29 NA SHOPEE!* 🔥⚡';
-  } else if (p.discPct >= 45) {
-    header = `🚨 *SUPER DESCONTO NA SHOPEE — ${p.discPct}% OFF!* 💥⚡`;
+    header = `🪙 *ACHADINHO DE ${brl(p.salePrice)} NA SHOPEE!* 🔥`;
+  } else if (p.discPct >= 50) {
+    header = `🚨 *METADE DO PREÇO NA SHOPEE (-${p.discPct}% OFF)!* 💥`;
   } else if (p.sales >= 1000 && p.rating >= 4.8) {
-    header = `🏆 *CAMPEÃO DE VENDAS (${p.rating.toFixed(1)}/5.0) NA SHOPEE!* ⭐🔥`;
+    header = `🏆 *CAMPEÃO DE VENDAS (+${salesLabel}) • NOTA ${p.rating.toFixed(1)}!* ⭐`;
+  } else if (p.discPct >= 30) {
+    header = `💥 *PREÇO DESPENCOU NA SHOPEE (-${p.discPct}% OFF)!* ⚡`;
   }
 
-  let priceSection = `💥 *POR APENAS: ${brl(p.salePrice)}*\n`;
-  if (hasDiscount) {
-    priceSection =
-      `📉 De: ~${brl(p.origPrice)}~\n` +
-      `💥 *POR APENAS: ${brl(p.salePrice)}* 🎯 (${p.discPct}% OFF)\n` +
-      `💰 *Você economiza: ${brl(savings)} na hora!*\n`;
-  }
-
-  let installmentLine = '';
+  let installmentInline = '';
   if (p.salePrice >= 60) {
     const maxParcels = Math.min(12, Math.max(2, Math.floor(p.salePrice / 20)));
-    installmentLine = `💳 _ou em até ${maxParcels}x de ${brl(p.salePrice / maxParcels)} no cartão pelo App_\n`;
+    installmentInline = ` • 💳 até ${maxParcels}x de ${brl(p.salePrice / maxParcels)}`;
   }
 
-  const salesLabel = p.sales >= 1000 ? `${(p.sales / 1000).toFixed(1).replace('.0', '')} mil+` : String(p.sales);
-  const ratingSection = p.rating >= 4.5
-    ? `⭐ *Avaliação:* ${p.rating.toFixed(1)}/5.0 _(${salesLabel} vendidos)_\n`
-    : '';
-  const shopSection = `🏪 Loja: *${p.shopName} (Shopee)*\n`;
+  let priceBlock = `🔥 *POR APENAS: ${brl(p.salePrice)}*${installmentInline}\n`;
+  if (hasDiscount) {
+    priceBlock =
+      `📉 De ~${brl(p.origPrice)}~ → 🔥 *POR ${brl(p.salePrice)}* *(-${p.discPct}% OFF)*\n` +
+      `💰 *Economia na hora: ${brl(savings)}*${installmentInline}\n`;
+  }
+
+  const proofParts = [];
+  if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (${salesLabel} vendidos)`);
+  proofParts.push(`🏪 ${p.shopName}`);
+  const proofLine = `${proofParts.join(' • ')}\n`;
 
   return `${header}
 
 🛒 *${p.title}*
-${shopSection}${ratingSection}
-${priceSection}${installmentLine}📦 _Use seus cupons de Frete Grátis no App da Shopee!_
 
-👉 *COMPRE COM DESCONTO AQUI:*
+${priceBlock}${proofLine}🎟️ _Ative o cupom de Frete Grátis no App da Shopee!_
+
+👇 *PEGUE NO APP ANTES QUE ACABE:*
 🔗 ${shortUrl}
 
-⚡ _Preço e estoque podem variar a qualquer momento._
-🛡️ _Compra 100% segura com Garantia Shopee._`;
+⏳ _Poucas unidades nesse valor — pode subir a qualquer minuto!_`;
 }
 
 /**

@@ -153,20 +153,30 @@ async function fetchAllGarimpeirosDeals(limitPerCategory = 5) {
     const couponCode = cleanText((item.cupom || item.cupom2 || item.cupom3 || '').trim());
     const imageUrl = item.gcs_imagem_600 || item.gcs_imagem_300 || item.gcs_imagem_1080 || null;
 
-    const payMethod = cleanText(typeof item.pagamento === 'string' ? item.pagamento : (item.pagamento?.nome || 'à vista / Pix'));
-    let messageDraft = `🔥 *${title}*\n\n`;
-    messageDraft += `🏪 Loja: *${storeName}*\n`;
-    if (priceOld && priceCurrent && Number(item.preco_original) > Number(item.preco_novo)) {
-      messageDraft += `📉 De: ~R$ ${priceOld}~\n`;
+    const payMethod = cleanText(typeof item.pagamento === 'string' ? item.pagamento : (item.pagamento?.nome || 'Pix / Cartão'));
+    const curVal = Number(item.preco_novo) || 0;
+    const oldVal = Number(item.preco_original) || 0;
+    const hasDisc = oldVal > curVal && curVal > 0;
+    const discPct = hasDisc ? Math.round(((oldVal - curVal) / oldVal) * 100) : 0;
+    const savingsFmt = hasDisc && (oldVal - curVal) >= 1 ? (oldVal - curVal).toFixed(2).replace('.', ',') : null;
+
+    const header = discPct >= 35
+      ? `🚨 *PREÇO DESPENCOU (-${discPct}% OFF) • ${storeName.toUpperCase()}!* 💥`
+      : `🔥 *ACHADO IMPERDÍVEL • ${storeName.toUpperCase()}!* ⚡`;
+
+    let messageDraft = `${header}\n\n🛒 *${title}*\n\n`;
+    if (hasDisc && priceCurrent) {
+      messageDraft += `📉 De ~R$ ${priceOld}~ → 🔥 *POR R$ ${priceCurrent}* (${payMethod})\n`;
+      if (savingsFmt) messageDraft += `💰 *Economia imediata: R$ ${savingsFmt}*\n`;
+    } else if (priceCurrent) {
+      messageDraft += `🔥 *POR APENAS: R$ ${priceCurrent}* (${payMethod})\n`;
     }
-    if (priceCurrent) {
-      messageDraft += `💥 *Por apenas: R$ ${priceCurrent}* (${payMethod})\n`;
-    }
+    messageDraft += `🏪 ${storeName}\n`;
     if (couponCode) {
-      messageDraft += `🎟️ Cupom: *${couponCode}*\n`;
+      messageDraft += `🎟️ *Cupom:* \`${couponCode}\` _(toque para copiar)_\n`;
     }
-    messageDraft += `\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${affiliateUrl}\n\n`;
-    messageDraft += `⚡ _Garimpado via PreçoSmart Oficial_`;
+    messageDraft += `\n👇 *GARANTA O SEU AGORA:*\n🔗 ${affiliateUrl}\n\n`;
+    messageDraft += `⏳ _Estoque limitado — aproveite antes que o preço suba!_`;
 
     formattedDeals.push({
       id: item.id,

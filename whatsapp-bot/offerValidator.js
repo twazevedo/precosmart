@@ -175,9 +175,9 @@ function validateOfferBeforeDispatch(item, env = process.env) {
     return { valid: false, reason: 'foreign_or_incompatible_product', warnings };
   }
 
-  // 4. Coerência de preço (quando há "De: ~R$ X~" e "Por ... R$ Y")
-  const oldMatch = rawText.match(/De:\s*~?\s*R\$\s*([\d.,]+)\s*~?/i);
-  const curMatch = rawText.match(/(?:Por\s+apenas|Por)\s*:\s*\*?\s*R\$\s*([\d.,]+)/i);
+  // 4. Coerência de preço (suporta "De: ~R$ X~", "De ~R$ X~ → *POR R$ Y*" e "Por apenas: R$ Y")
+  const oldMatch = rawText.match(/De:?\s*~?\s*R\$\s*([\d.,]+)\s*~?/i);
+  const curMatch = rawText.match(/(?:POR\s+APENAS|POR)\s*:?\s*\*?\s*R\$\s*([\d.,]+)/i);
   if (curMatch) {
     const curPrice = parseBrNumber(curMatch[1]);
     if (!Number.isFinite(curPrice) || curPrice <= 0) {

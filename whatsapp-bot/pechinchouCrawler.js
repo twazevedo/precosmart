@@ -159,29 +159,41 @@ async function formatSinglePromo(p, storeOverride) {
     imageUrl = 'https:' + imageUrl;
   }
 
-  let copy = `🔥 *${title}*\n\n`;
-  copy += `🏪 Loja: *${storeName}*\n`;
-  if (priceOld) {
-    copy += `📉 De: ~R$ ${priceOld}~`;
+  const savingsNum = (oldPriceNum && priceNum && oldPriceNum > priceNum) ? Number((oldPriceNum - priceNum).toFixed(2)) : 0;
+  const savingsFmt = savingsNum >= 1 ? formatPriceBRL(savingsNum) : null;
+
+  let header = `🔥 *OFERTA IMPERDÍVEL • ${storeName.toUpperCase()}!* ⚡`;
+  if (discountPercent && discountPercent >= 45) {
+    header = `🚨 *PREÇO DESPENCOU (-${discountPercent}% OFF) • ${storeName.toUpperCase()}!* 💥`;
+  } else if (discountPercent && discountPercent >= 25) {
+    header = `💥 *DESCONTÃO (-${discountPercent}% OFF) NA ${storeName.toUpperCase()}!* ⚡`;
+  } else if (priceNum && priceNum <= 29.90) {
+    header = `🪙 *ACHADINHO POR R$ ${priceCurrent} • ${storeName.toUpperCase()}!* 🔥`;
+  }
+
+  let copy = `${header}\n\n🛒 *${title}*\n\n`;
+  if (priceOld && priceCurrent) {
+    copy += `📉 De ~R$ ${priceOld}~ → 🔥 *POR R$ ${priceCurrent}*`;
     if (discountPercent) copy += ` *(-${discountPercent}% OFF)*`;
     copy += `\n`;
+    if (savingsFmt) copy += `💰 *Economia na hora: R$ ${savingsFmt}*\n`;
+  } else if (priceCurrent) {
+    copy += `🔥 *POR APENAS: R$ ${priceCurrent}*\n`;
   }
-  if (priceCurrent) {
-    copy += `💥 *Por apenas: R$ ${priceCurrent}*\n`;
-  }
+  copy += `🏪 ${storeName}\n`;
   if (couponCode) {
-    copy += `\n🎟️ Cupom: *${couponCode}* (aplique no carrinho)\n`;
+    copy += `🎟️ *Cupom:* \`${couponCode}\` _(toque para copiar e usar no carrinho)_\n`;
   }
   if (p.author_commentary) {
     let dica = cleanText(String(p.author_commentary).trim());
     dica = dica.replace(/pechinchou(?:\.com(?:\.br)?)?/gi, 'PreçoSmart');
     dica = cleanCompetitorArtifacts(dica);
     if (dica && dica.length > 10 && !isCompetitorUrl(dica)) {
-      copy += `\n💡 _Dica: ${dica}_\n`;
+      copy += `💡 _${dica}_\n`;
     }
   }
-  copy += `\n🛒 *Compre aqui com desconto:* \n👉 ${affiliateUrl}\n\n`;
-  copy += `⚡ _Garimpado via PreçoSmart Radar_`;
+  copy += `\n👇 *GARANTA O SEU AGORA:*\n🔗 ${affiliateUrl}\n\n`;
+  copy += `⏳ _Poucas unidades nesse preço — pode subir a qualquer minuto!_`;
 
   const canonicalIds = ['pechinchou_' + p.id];
   if (productCanonicalId) canonicalIds.push(productCanonicalId);
