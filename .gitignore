@@ -30,6 +30,7 @@ whatsapp-bot/dedupState.json
 whatsapp-bot/queueState.json
 whatsapp-bot/shopeeRotationState.json
 whatsapp-bot/tiktokRotationState.json
+whatsapp-bot/.ml_tokens.json
 
 # Logs & temp files
 *.log

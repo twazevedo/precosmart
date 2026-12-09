@@ -95,6 +95,10 @@
     .btn-red      { background: var(--red); color: #fff; }
     .btn-shopee   { background: linear-gradient(135deg, #ee4d2d, #ff7337); color: #fff; }
     .btn-shopee:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-ml       { background: linear-gradient(135deg, #facc15, #eab308); color: #0f172a; }
+    .btn-ml:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+    .btn-amazon   { background: linear-gradient(135deg, #0284c7, #0ea5e9); color: #fff; }
+    .btn-amazon:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
     .btn-outline  { background: transparent; color: var(--text); border: 1px solid var(--border); }
     .btn-outline:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
     .btn-sm       { padding: 7px 12px; font-size: 0.8rem; border-radius: 8px; }
@@ -210,6 +214,14 @@
         <button class="btn btn-shopee" id="btn-send-shopee" disabled onclick="sendShopeeExtra()">
           🛍️ Disparar Shopee Comissão Extra
         </button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-ml" style="flex:1" id="btn-send-ml" disabled onclick="triggerQuickStore('ml', 'btn-send-ml', '🟡 Mercado Livre')">
+            🟡 Mercado Livre
+          </button>
+          <button class="btn btn-amazon" style="flex:1" id="btn-send-amazon" disabled onclick="triggerQuickStore('amazon', 'btn-send-amazon', '📦 Amazon Prime')">
+            📦 Amazon Prime
+          </button>
+        </div>
         <button class="btn btn-primary" id="btn-send-boticario" style="background: linear-gradient(135deg, #be185d, #db2777); border: none;" disabled onclick="sendBoticario()">
           🌸 Disparar O Boticário
         </button>
@@ -253,7 +265,7 @@
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border-left: 3px solid var(--green);">
         <strong style="color: #fff;">🔒 Segurança &amp; Autenticação</strong>
         <ul style="list-style: none; margin-top: 10px; font-size: 0.85rem; line-height: 1.8; color: var(--muted);">
-          <li>Comandos no chat WhatsApp: <strong style="color:#10b981">Somente Admin (/shopee, /comissoes)</strong></li>
+          <li>Comandos no chat WhatsApp: <strong style="color:#10b981">Somente Admin (/shopee, /ml, /amazon, /comissoes)</strong></li>
           <li>Armazenamento da chave: <strong style="color:#fff">Apenas nesta aba (sessionStorage)</strong></li>
           <li>Pausar piloto: <strong style="color:#fff">Preserva todas as ofertas na fila</strong></li>
           <li><a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">🔑 Definir / Alterar API_SECRET_KEY</a></li>
@@ -306,6 +318,39 @@
         Use o Radar para garimpar produtos Shopee com alta Comissão Extra e disparar em 1 clique no Grupo VIP.
       </div>
     </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px; border-color: rgba(250,204,21,.35);">
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+      <h2 style="margin:0; color:#facc15;">🟡 Central Mercado Livre &amp; Amazon Prime Pro</h2>
+      <span class="shopee-pill" id="ml-pro-badge" style="background:rgba(250,204,21,.12); color:#facc15; border-color:rgba(250,204,21,.35);">Tag azs5603820 Ativa</span>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:16px;">
+      <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
+        <strong style="color:#fff; display:block; margin-bottom:10px;">🔗 Conversor Mercado Livre (meli.la / social / MLB)</strong>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="ml-url-input" class="input-dark" type="url" placeholder="Cole link Mercado Livre (mercadolivre.com.br ou meli.la)">
+          <button class="btn btn-ml btn-sm" id="btn-ml-convert" onclick="convertMlLink()" style="white-space:nowrap;">⚡ Converter</button>
+        </div>
+        <div id="ml-convert-result" style="font-size:0.84rem; color:var(--muted);">
+          Expande links externos/social, aplica <code>matt_word=azs5603820</code> + <code>matt_tool=12773754</code> e monta copy pronta.
+        </div>
+      </div>
+
+      <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
+        <strong style="color:#fff; display:block; margin-bottom:10px;">🚀 Radar Ao Vivo — Giro Rápido (ML &amp; Amazon)</strong>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <button class="btn btn-ml btn-sm" id="btn-ml-radar" onclick="loadStoreRadar('ml')">🟡 Buscar Mercado Livre</button>
+          <button class="btn btn-amazon btn-sm" id="btn-amz-radar" onclick="loadStoreRadar('amazon')">📦 Buscar Amazon (&lt; R$ 120)</button>
+        </div>
+        <div style="font-size:0.8rem; color:var(--muted);">
+          Prioriza Amazon Prime barato para acelerar as <strong>3 → 10 vendas/30d</strong> da Creators API e ofertas quentes do Mercado Livre.
+        </div>
+      </div>
+    </div>
+
+    <div id="store-radar-list" style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--muted);"></div>
   </div>
 
   <div class="card">
@@ -410,9 +455,15 @@
       if (spBadge) {
         spBadge.textContent = d.shopeeApiEnabled ? '🟢 Open API Conectada' : '🟡 Modo Catálogo Local';
       }
+      const mlBadge = $('ml-pro-badge');
+      if (mlBadge) {
+        mlBadge.textContent = d.mlApiEnabled
+          ? '🟢 DevCenter OAuth Ativo'
+          : '🟡 Tag azs5603820 Ativa (DevCenter aguardando)';
+      }
       $('info-alerts').textContent    = d.activeAlerts ?? 0;
 
-      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-shopee', 'btn-send-boticario'];
+      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-shopee', 'btn-send-ml', 'btn-send-amazon', 'btn-send-boticario'];
       btns.forEach((id) => { const el = $(id); if (el) el.disabled = !d.connected; });
 
       await fetchQR(d);
@@ -727,6 +778,132 @@
       else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
       fetchStatus(); fetchLogs();
     } catch (_) { toast('❌ Falha ao postar item do Radar', '#ef4444'); }
+  }
+
+  let lastConvertedMl = null;
+  let lastStoreRadarDeals = [];
+
+  async function triggerQuickStore(slug, btnId, defaultLabel) {
+    const btn = $(btnId);
+    btn.disabled = true; btn.textContent = 'Enfileirando...';
+    try {
+      const r = await fetch(`/api/trigger-${slug}?count=1`, { headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) toast(`✅ Oferta ${d.store || slug} enfileirada no Grupo VIP!`, '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+    } catch (_) { toast('❌ Falha ao disparar oferta', '#ef4444'); }
+    btn.disabled = false; btn.textContent = defaultLabel;
+    fetchStatus(); fetchLogs();
+  }
+
+  async function convertMlLink() {
+    const url = ($('ml-url-input').value || '').trim();
+    if (!url) return toast('Cole uma URL do Mercado Livre primeiro!', '#f59e0b');
+    const btn = $('btn-ml-convert');
+    const box = $('ml-convert-result');
+    btn.disabled = true; btn.textContent = '...';
+    box.innerHTML = '<span style="color:var(--muted)">Convertendo e blindando tag Mercado Livre...</span>';
+    try {
+      const r = await fetch('/api/ml/convert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ url })
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        box.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Falha na conversão')}</span>`;
+      } else {
+        lastConvertedMl = d;
+        const safeUrl = escapeHtml(d.affiliateUrl);
+        const titleRow = d.enriched
+          ? `<strong style="color:#fff">${escapeHtml(d.title)}</strong>` +
+            (d.salePrice ? `<div style="color:var(--text)">💥 <strong>${escapeHtml(fmtBRL(d.salePrice))}</strong>${d.discPct >= 5 ? ` (-${d.discPct}% OFF)` : ''}</div>` : '')
+          : '';
+        box.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${titleRow}
+            <a href="${safeUrl}" target="_blank" style="color:#facc15; font-size:0.78rem; word-break:break-all;">${safeUrl}</a>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:2px;">
+              <button class="btn btn-outline btn-sm" onclick="copyText(lastConvertedMl.affiliateUrl)">📋 Copiar Link</button>
+              <button class="btn btn-green btn-sm" onclick="postConvertedMl()">🚀 Postar no Grupo</button>
+            </div>
+          </div>`;
+        toast('✅ Link Mercado Livre convertido com tag azs5603820!', '#10b981');
+      }
+    } catch (_) {
+      box.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao converter link ML.</span>';
+    }
+    btn.disabled = false; btn.textContent = '⚡ Converter';
+  }
+
+  async function postConvertedMl() {
+    if (!lastConvertedMl) return;
+    try {
+      const r = await fetch('/api/send-custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          url: lastConvertedMl.affiliateUrl,
+          text: lastConvertedMl.enriched ? lastConvertedMl.formattedCopy : '',
+          imageUrl: lastConvertedMl.imageUrl || null
+        })
+      });
+      const d = await r.json();
+      if (d.ok) toast('🚀 Oferta Mercado Livre enfileirada no Grupo VIP!', '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Falha ao postar oferta ML', '#ef4444'); }
+  }
+
+  async function loadStoreRadar(store) {
+    const list = $('store-radar-list');
+    list.innerHTML = `<span style="color:var(--muted)">Buscando ofertas ao vivo (${store === 'amazon' ? 'Amazon Prime < R$ 120' : 'Mercado Livre'})...</span>`;
+    try {
+      const endpoint = store === 'amazon' ? '/api/amazon/deals?limit=5&maxPrice=120' : '/api/ml/deals?limit=5';
+      const r = await fetch(endpoint, { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        list.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Erro ao buscar')}</span>`;
+        return;
+      }
+      lastStoreRadarDeals = d.deals || [];
+      if (!lastStoreRadarDeals.length) {
+        list.innerHTML = '<span style="color:var(--muted)">Nenhuma oferta encontrada neste momento.</span>';
+        return;
+      }
+      list.innerHTML = lastStoreRadarDeals.map((it, idx) => `
+        <div class="shopee-deal-row">
+          ${it.imageUrl ? `<img src="${escapeHtml(it.imageUrl)}" alt="">` : ''}
+          <div style="flex:1; min-width:0;">
+            <div style="color:#fff; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(it.title)}</div>
+            <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+              💥 <strong style="color:#fff">R$ ${escapeHtml(it.priceCurrent || '–')}</strong>${it.discountPercent ? ` (-${it.discountPercent}% OFF)` : ''}
+              • 🏪 ${escapeHtml(it.store)}
+            </div>
+          </div>
+          <button class="btn btn-green btn-sm" onclick="postStoreRadarDeal(${idx})">🚀 Postar</button>
+        </div>`).join('');
+    } catch (_) {
+      list.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao buscar radar.</span>';
+    }
+  }
+
+  async function postStoreRadarDeal(idx) {
+    const it = lastStoreRadarDeals[idx];
+    if (!it) return;
+    try {
+      const r = await fetch('/api/send-custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ url: it.affiliateUrl, text: it.formattedText, imageUrl: it.imageUrl || null })
+      });
+      const d = await r.json();
+      if (d.ok) toast(`✅ Enfileirado no Grupo VIP: ${it.title.slice(0, 38)}`, '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Falha ao postar oferta', '#ef4444'); }
   }
 
   async function sendBoticario() {

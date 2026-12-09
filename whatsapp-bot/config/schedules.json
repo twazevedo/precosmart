@@ -24,10 +24,10 @@
     "voucherCooldownDays": 7,
     "brandShareCap": 0.12,
     "recentBrandsBlock": 3,
-    "catalogTurns": ["ml", "amazon", "awin", "shopee", "awin", "nike", "tiktok", "magalu"],
+    "catalogTurns": ["ml", "amazon", "shopee", "amazon", "awin", "ml", "shopee", "nike", "tiktok", "magalu"],
     "brandCommissionWeights": {
-      "ml": 2.4,
-      "amazon": 2.3,
+      "amazon": 2.6,
+      "ml": 2.5,
       "lauri": 2.1,
       "fossil": 2.0,
       "giuliana": 1.9,

@@ -44,6 +44,12 @@ const {
   fetchTopCommissionShops,
   getNextLiveExtraCommissionDeal
 } = require('./shopeeApi');
+const {
+  isMlApiConfigured,
+  getMlAuthorizeUrl,
+  exchangeMlOAuthCode,
+  lookupMlItemByUrl
+} = require('./mlApi');
 const { shortenLinksInText } = require('./linkShortener');
 const { buildOfferMessage, buildMorningMessage, buildWelcomeMessage, buildFlashSaleMessage, buildTikTokShowcaseMessage, buildTikTokProductMessage } = require('./formatter');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
@@ -92,7 +98,12 @@ const {
   isCompetitorUrl
 } = require('./mirror');
 const { fetchAllGarimpeirosDeals } = require('./garimpeirosCrawler');
-const { fetchPechinchouDeals, fetchAffiliatedStoresDeals } = require('./pechinchouCrawler');
+const {
+  fetchPechinchouDeals,
+  fetchAffiliatedStoresDeals,
+  fetchLiveAmazonDeals,
+  fetchLiveMlDeals
+} = require('./pechinchouCrawler');
 const { validateOfferBeforeDispatch } = require('./offerValidator');
 const { initDatabase, getMongoClient, closeDatabase, createStore } = require('./db');
 const { useMongoDBAuthState } = require('./mongoAuth');
@@ -765,6 +776,7 @@ app.get('/api/status', (req, res) => res.json({
   nightMode: isNightQuietHours(),
   shopeeCatalogCount: getShopeeCatalogCount(),
   shopeeApiEnabled: isShopeeApiConfigured(),
+  mlApiEnabled: isMlApiConfigured(),
   isAutoPilotActive,
   holidayTest: holidayTestState,
   sessionLocked: globalSessionLock ? globalSessionLock.isOwner : false,
@@ -790,6 +802,7 @@ app.get('/api/admin-status', requireApiAuth, (req, res) => res.json({
   hasInstagramWebhook: !!instagramWebhookUrl,
   shopeeCatalogCount: getShopeeCatalogCount(),
   shopeeApiEnabled: isShopeeApiConfigured(),
+  mlApiEnabled: isMlApiConfigured(),
   isAutoPilotActive,
   recentLogs: messageLog.slice(0, 20),
   holidayTest: holidayTestState,
@@ -1193,6 +1206,7 @@ app.post('/api/send-custom', requireApiAuth, async (req, res) => {
   if (finalUrl) {
     try {
       const isShopeeLink = /(?:shopee\.com\.br|shp\.ee|shope\.ee)/i.test(finalUrl);
+      const isMlLink = /(?:mercadolivre\.com\.br|mercadolibre\.com|meli\.la)/i.test(finalUrl);
       if (isShopeeLink && isShopeeApiConfigured() && !fullText) {
         const looked = await lookupShopeeItemByUrl(finalUrl, ['precosmart']);
         if (looked?.enriched && looked.formattedCopy) {
@@ -1202,6 +1216,16 @@ app.post('/api/send-custom', requireApiAuth, async (req, res) => {
           if (!finalImageUrl && looked.imageUrl) finalImageUrl = looked.imageUrl;
         } else if (looked?.shortLink) {
           finalUrl = looked.shortLink;
+        }
+      } else if (isMlLink && !fullText) {
+        const lookedMl = await lookupMlItemByUrl(finalUrl);
+        if (lookedMl?.affiliateUrl) {
+          finalUrl = lookedMl.affiliateUrl;
+          if (lookedMl.enriched && lookedMl.formattedCopy) {
+            fullText = lookedMl.formattedCopy;
+            finalTitle = lookedMl.title || finalTitle;
+            if (!finalImageUrl && lookedMl.imageUrl) finalImageUrl = lookedMl.imageUrl;
+          }
         }
       } else {
         const converted = await replaceAffiliateTags(finalUrl, fullText || finalTitle);
@@ -1723,6 +1747,76 @@ app.get('/api/shopee/shops', requireApiAuth, async (req, res) => {
     res.json({ ok: true, count: shops.length, shops });
   } catch (err) {
     logEntry('ERROR', 'Erro ao buscar lojas Shopee Open API: ' + err.message);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// ── Mercado Livre Pro (Conversor Anti-Vazamento + Radar Ao Vivo + OAuth 2.0 Callback) ──
+app.get('/api/ml/callback', async (req, res) => {
+  const code = String(req.query.code || '').trim();
+  const errParam = String(req.query.error || '').trim();
+  if (errParam) {
+    return res.status(400).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mercado Livre OAuth</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>⚠️ Autorização Mercado Livre cancelada</h2><p>Motivo: ${errParam.replace(/[<>&"]/g, '')}</p></body></html>`);
+  }
+  if (!code) {
+    return res.status(200).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PreçoSmart ML OAuth Callback</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>🟡 Callback OAuth Mercado Livre PreçoSmart ativo</h2><p>Status da integração OpenPlatform: <strong>${isMlApiConfigured() ? 'Credenciais configuradas ✅' : 'Aguardando aprovação DevCenter (ML_APP_ID / ML_SECRET_KEY)'}</strong></p></body></html>`);
+  }
+  if (!isMlApiConfigured()) {
+    return res.status(503).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>ML OAuth</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>⚠️ Credenciais ML_APP_ID / ML_SECRET_KEY ainda não configuradas no .env</h2></body></html>`);
+  }
+  try {
+    await exchangeMlOAuthCode(code);
+    logEntry('ML_OAUTH', '✅ Token OAuth 2.0 do Mercado Livre obtido e salvo localmente com segurança!');
+    res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mercado Livre Conectado</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>✅ Mercado Livre OpenPlatform conectado com sucesso!</h2><p>Os tokens foram salvos localmente com segurança e renovação automática ativa. Pode fechar esta aba.</p></body></html>`);
+  } catch (err) {
+    logEntry('ERROR', `Falha no callback OAuth Mercado Livre: ${err.message}`);
+    res.status(502).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Erro ML OAuth</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>❌ Falha ao trocar código OAuth</h2><p>${String(err.message).replace(/[<>&"]/g, '')}</p></body></html>`);
+  }
+});
+
+app.get('/api/ml/oauth-url', requireApiAuth, (req, res) => {
+  const url = getMlAuthorizeUrl();
+  res.json({
+    ok: true,
+    configured: isMlApiConfigured(),
+    authorizeUrl: url,
+    callbackUrl: 'https://precosmart-b8pg.onrender.com/api/ml/callback'
+  });
+});
+
+app.post('/api/ml/convert', requireApiAuth, async (req, res) => {
+  const rawUrl = String(req.body?.url || '').trim();
+  if (!rawUrl || !/(?:mercadolivre\.com\.br|mercadolibre\.com|meli\.la)/i.test(rawUrl)) {
+    return res.status(400).json({ error: 'Envie uma URL válida do Mercado Livre (mercadolivre.com.br ou meli.la).' });
+  }
+  try {
+    const result = await lookupMlItemByUrl(rawUrl);
+    if (!result || !result.affiliateUrl) {
+      return res.status(502).json({ error: 'Não foi possível converter esse link do Mercado Livre.' });
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.get('/api/ml/deals', requireApiAuth, async (req, res) => {
+  try {
+    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 8));
+    const deals = await fetchLiveMlDeals({ limit });
+    res.json({ ok: true, count: deals.length, deals });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.get('/api/amazon/deals', requireApiAuth, async (req, res) => {
+  try {
+    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 8));
+    const maxFastTicket = Math.max(20, parseFloat(req.query.maxPrice) || 120);
+    const deals = await fetchLiveAmazonDeals({ limit, maxFastTicket });
+    res.json({ ok: true, count: deals.length, deals });
+  } catch (err) {
     res.status(502).json({ error: err.message });
   }
 });
@@ -2310,12 +2404,18 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
     // 2. /shopee ajuda
     if (/^\/shopee\s+(?:ajuda|help|\?)$/i.test(trimmed)) {
       await reply(
-        `🛍️ *COMANDOS ADMIN — SHOPEE OPEN API*\n\n` +
-        `• \`/shopee\` — Prévia de oferta ao vivo com Comissão Extra\n` +
-        `• \`/shopee postar\` — Dispara oferta Comissão Extra no Grupo VIP\n` +
-        `• \`/shopee <link>\` — Raio-X (preço, % comissão, R$ ganho) + link \`s.shopee.com.br\`\n` +
-        `• \`/shopee buscar <termo>\` — Top 3 ofertas ao vivo com Comissão Extra\n` +
-        `• \`/comissoes [dias]\` — Resumo real de comissões (padrão 7 dias)`
+        `⚡ *COMANDOS ADMIN — PREÇOSMART*\n\n` +
+        `🛍️ *Shopee Open API:*\n` +
+        `• \`/shopee\` | \`/shopee postar\` | \`/shopee <link>\` | \`/shopee buscar <termo>\`\n` +
+        `• \`/comissoes [dias]\` — Comissões reais Shopee\n\n` +
+        `🟡 *Mercado Livre:*\n` +
+        `• \`/ml\` — Prévia ao vivo ML\n` +
+        `• \`/ml postar\` — Dispara oferta ML no Grupo VIP\n` +
+        `• \`/ml <link>\` — Converte meli.la/social/MLB + copy pronta\n\n` +
+        `📦 *Amazon Prime (Acelerar 10 vendas):*\n` +
+        `• \`/amazon\` — Prévia Amazon Prime barato\n` +
+        `• \`/amazon postar\` — Dispara oferta Amazon no Grupo VIP\n` +
+        `• \`/amazon <link>\` — Converte para /dp/ASIN?tag=precosmartapp-20`
       );
       return;
     }
@@ -2444,6 +2544,165 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
   }
 }
 
+async function handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text) {
+  const cmdId = msg?.key?.id || `${remoteJid}:${text}:${Math.floor(Date.now() / 5000)}`;
+  if (processedCommandIds.has(cmdId)) return;
+  processedCommandIds.set(cmdId, true);
+
+  const reply = async (body) => {
+    try {
+      await sock.sendMessage(remoteJid, { text: body }, { quoted: msg });
+    } catch (e) {
+      logEntry('WARN', `Falha ao responder comando admin: ${e.message}`);
+    }
+  };
+
+  const trimmed = text.trim();
+  const isMl = /^\/ml(?:\s|$)/i.test(trimmed);
+
+  try {
+    if (isMl) {
+      if (/^\/ml\s+(?:ajuda|help|\?)$/i.test(trimmed)) {
+        await reply(
+          `🟡 *COMANDOS ADMIN — MERCADO LIVRE*\n\n` +
+          `• \`/ml\` — Prévia de oferta ao vivo do Mercado Livre\n` +
+          `• \`/ml postar\` — Dispara oferta ML direto no Grupo VIP\n` +
+          `• \`/ml <link>\` — Expande meli.la/social, injeta sua tag \`azs5603820\` e monta copy pronta`
+        );
+        return;
+      }
+
+      if (/^\/ml\s+(?:postar|lan[cç]ar|disparar)$/i.test(trimmed)) {
+        if (getTargetJids().length === 0) {
+          await reply('⚠️ Nenhum grupo VIP configurado.');
+          return;
+        }
+        const deal = await getSpecificMLDeal();
+        if (!deal || !deal.text) {
+          await reply('⚠️ Nenhuma oferta Mercado Livre disponível neste momento.');
+          return;
+        }
+        const enq = dispatchQueue.enqueue({
+          type: deal.imageUrl ? 'image' : 'text',
+          imageUrl: deal.imageUrl || null,
+          text: deal.text,
+          title: deal.title,
+          store: deal.store || 'Mercado Livre Oficial',
+          url: deal.url,
+          canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
+          keyword: deal.title,
+          source: 'ADMIN_CMD_ML',
+          force: true
+        }, { priority: true, bypassLimit: true });
+        if (!enq.accepted) {
+          await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+          return;
+        }
+        await reply(`✅ *Oferta Mercado Livre enfileirada no Grupo VIP!*\n\n🛒 *${deal.title}*\n${deal.price ? `💥 Preço: *${deal.price}*\n` : ''}🔗 ${deal.url}`);
+        logEntry('ADMIN_CMD', `Comando /ml postar enfileirou: ${deal.title}`);
+        return;
+      }
+
+      const urlMatch = trimmed.match(/https?:\/\/[^\s<>]+/i);
+      if (urlMatch) {
+        const targetUrl = urlMatch[0];
+        if (!/(?:mercadolivre\.com\.br|mercadolibre\.com|meli\.la)/i.test(targetUrl)) {
+          await reply('⚠️ Envie um link válido do Mercado Livre (`mercadolivre.com.br` ou `meli.la`).');
+          return;
+        }
+        const info = await lookupMlItemByUrl(targetUrl);
+        if (!info || !info.affiliateUrl) {
+          await reply('⚠️ Não foi possível converter esse link do Mercado Livre.');
+          return;
+        }
+        if (info.enriched) {
+          await reply(
+            `🎯 *LINK MERCADO LIVRE CONVERTIDO (TAG azs5603820)*\n\n` +
+            `${info.formattedCopy}`
+          );
+        } else {
+          await reply(`✅ *Link Mercado Livre Convertido (Tag Oficial):*\n\n🔗 ${info.affiliateUrl}`);
+        }
+        logEntry('ADMIN_CMD', `Comando /ml <url> convertido -> ${info.mlbId || 'url'}`);
+        return;
+      }
+
+      // /ml (prévia ao vivo)
+      const deal = await getSpecificMLDeal();
+      if (!deal || !deal.text) {
+        await reply('⚠️ Nenhuma oferta Mercado Livre disponível agora.');
+        return;
+      }
+      await reply(`🟡 *PRÉVIA MERCADO LIVRE*\n_Envie \`/ml postar\` para disparar no Grupo VIP._\n\n${deal.text}`);
+      return;
+    }
+
+    // ── /amazon ──────────────────────────────────────────────────────────
+    if (/^\/amazon\s+(?:ajuda|help|\?)$/i.test(trimmed)) {
+      await reply(
+        `📦 *COMANDOS ADMIN — AMAZON PRIME*\n\n` +
+        `• \`/amazon\` — Prévia de achadinho barato Amazon Prime (giro rápido)\n` +
+        `• \`/amazon postar\` — Dispara oferta Amazon no Grupo VIP\n` +
+        `• \`/amazon <link>\` — Converte para \`/dp/ASIN?tag=precosmartapp-20\``
+      );
+      return;
+    }
+
+    if (/^\/amazon\s+(?:postar|lan[cç]ar|disparar)$/i.test(trimmed)) {
+      if (getTargetJids().length === 0) {
+        await reply('⚠️ Nenhum grupo VIP configurado.');
+        return;
+      }
+      const deal = await getSpecificAmazonDeal();
+      if (!deal || !deal.text) {
+        await reply('⚠️ Nenhuma oferta Amazon disponível neste momento.');
+        return;
+      }
+      const enq = dispatchQueue.enqueue({
+        type: deal.imageUrl ? 'image' : 'text',
+        imageUrl: deal.imageUrl || null,
+        text: deal.text,
+        title: deal.title,
+        store: deal.store || 'Amazon Brasil Oficial',
+        url: deal.url,
+        canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
+        keyword: deal.title,
+        source: 'ADMIN_CMD_AMAZON',
+        force: true
+      }, { priority: true, bypassLimit: true });
+      if (!enq.accepted) {
+        await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+        return;
+      }
+      await reply(`✅ *Oferta Amazon Prime enfileirada no Grupo VIP!*\n\n🛒 *${deal.title}*\n${deal.price ? `💥 Preço: *${deal.price}*\n` : ''}🔗 ${deal.url}`);
+      logEntry('ADMIN_CMD', `Comando /amazon postar enfileirou: ${deal.title}`);
+      return;
+    }
+
+    const amzUrlMatch = trimmed.match(/https?:\/\/[^\s<>]+/i);
+    if (amzUrlMatch) {
+      const converted = await replaceAffiliateTags(amzUrlMatch[0], 'Oferta Amazon');
+      if (!converted) {
+        await reply('⚠️ Envie um link válido da Amazon (`amazon.com.br` ou `amzn.to`).');
+        return;
+      }
+      await reply(`✅ *Link Amazon Oficial Gerado (tag precosmartapp-20):*\n\n🔗 ${converted}`);
+      logEntry('ADMIN_CMD', 'Comando /amazon <url> convertido');
+      return;
+    }
+
+    const deal = await getSpecificAmazonDeal();
+    if (!deal || !deal.text) {
+      await reply('⚠️ Nenhuma oferta Amazon disponível agora.');
+      return;
+    }
+    await reply(`📦 *PRÉVIA AMAZON PRIME (GIRO RÁPIDO)*\n_Envie \`/amazon postar\` para disparar no Grupo VIP._\n\n${deal.text}`);
+  } catch (err) {
+    logEntry('ERROR', `Erro em comando admin ${isMl ? '/ml' : '/amazon'}: ${err.message}`);
+    await reply(`❌ Erro ao processar comando: ${err.message}`);
+  }
+}
+
 async function handleIncomingMessage(sock, msg) {
   if (!msg?.message) return;
 
@@ -2468,10 +2727,16 @@ async function handleIncomingMessage(sock, msg) {
     logEntry('MSG_RECV', `[${isGroup ? 'GRUPO' : 'PRIVADO'}] de: ${senderJid} (fromMe: ${!!msg.key.fromMe}) text: "${text.substring(0, 45)}"`);
   }
 
-  // Comandos rápidos exclusivos do administrador (/shopee, /comissoes) — nunca dispara para membros comuns
-  if (text && /^\/(?:shopee|comiss[oõ]es)(?:\s|$)/i.test(text) && isOwnerMessage(msg, remoteJid)) {
-    await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
-    return;
+  // Comandos rápidos exclusivos do administrador (/shopee, /comissoes, /ml, /amazon) — nunca dispara para membros comuns
+  if (text && isOwnerMessage(msg, remoteJid)) {
+    if (/^\/(?:shopee|comiss[oõ]es)(?:\s|$)/i.test(text)) {
+      await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
+      return;
+    }
+    if (/^\/(?:ml|amazon)(?:\s|$)/i.test(text)) {
+      await handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text);
+      return;
+    }
   }
 
   if (msg.key.fromMe) return;

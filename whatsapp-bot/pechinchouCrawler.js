@@ -330,9 +330,88 @@ async function fetchAffiliatedStoresDeals(limitPerStore = 1, concurrency = 4) {
   return allDeals;
 }
 
+const liveStorePoolCache = {
+  amazon: { items: [], fetchedAt: 0, cursor: 0 },
+  ml: { items: [], fetchedAt: 0, cursor: 0 }
+};
+const LIVE_STORE_POOL_TTL_MS = 20 * 60 * 1000;
+
+/**
+ * Busca ofertas ao vivo da Amazon Brasil (priorizando itens de giro rápido / ticket baixo com Prime
+ * para acelerar aprovação e a meta de 10 vendas/30d da Amazon Creators API).
+ */
+async function fetchLiveAmazonDeals({ limit = 12, maxFastTicket = 120, forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && liveStorePoolCache.amazon.items.length > 0 && (now - liveStorePoolCache.amazon.fetchedAt) < LIVE_STORE_POOL_TTL_MS) {
+    return liveStorePoolCache.amazon.items.slice(0, limit);
+  }
+  const raw = await fetchStorePromos({ slug: 'amazon', name: 'Amazon' }, Math.max(limit, 14));
+  const sorted = [...raw].sort((a, b) => {
+    const pA = parsePriceBRL(a.priceCurrent) || 9999;
+    const pB = parsePriceBRL(b.priceCurrent) || 9999;
+    const fastA = pA >= 14.90 && pA <= maxFastTicket ? 0 : 1;
+    const fastB = pB >= 14.90 && pB <= maxFastTicket ? 0 : 1;
+    if (fastA !== fastB) return fastA - fastB;
+    return (b.discountPercent || 0) - (a.discountPercent || 0);
+  });
+  if (sorted.length > 0) {
+    liveStorePoolCache.amazon = { items: sorted, fetchedAt: now, cursor: 0 };
+  }
+  return sorted.slice(0, limit);
+}
+
+/**
+ * Busca ofertas ao vivo do Mercado Livre (já convertidas com matt_word=azs5603820 & matt_tool=12773754).
+ */
+async function fetchLiveMlDeals({ limit = 12, forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && liveStorePoolCache.ml.items.length > 0 && (now - liveStorePoolCache.ml.fetchedAt) < LIVE_STORE_POOL_TTL_MS) {
+    return liveStorePoolCache.ml.items.slice(0, limit);
+  }
+  const raw = await fetchStorePromos({ slug: 'mercado-livre', name: 'Mercado Livre' }, Math.max(limit, 14));
+  if (raw.length > 0) {
+    liveStorePoolCache.ml = { items: raw, fetchedAt: now, cursor: 0 };
+  }
+  return raw.slice(0, limit);
+}
+
+/**
+ * Retorna a próxima oferta ao vivo rotativa da Amazon ou Mercado Livre no formato padrão do bot.
+ */
+async function getNextLiveStoreDeal(storeKey, explicitIndex = null) {
+  const isAmz = storeKey === 'amazon';
+  const items = isAmz
+    ? await fetchLiveAmazonDeals({ limit: 15 })
+    : await fetchLiveMlDeals({ limit: 15 });
+  if (!items || items.length === 0) return null;
+
+  const cache = liveStorePoolCache[isAmz ? 'amazon' : 'ml'];
+  const idx = (explicitIndex !== null && explicitIndex !== undefined && explicitIndex >= 0)
+    ? (explicitIndex % items.length)
+    : ((cache.cursor++) % items.length);
+  const picked = items[idx];
+  if (!picked) return null;
+
+  return {
+    type: 'product',
+    id: picked.canonicalId || `${storeKey}_live_${picked.id}`,
+    store: isAmz ? 'Amazon Brasil (Ao Vivo)' : 'Mercado Livre (Ao Vivo)',
+    title: picked.title,
+    price: picked.priceCurrent ? `R$ ${picked.priceCurrent}` : null,
+    url: picked.affiliateUrl,
+    rawUrl: picked.rawUrl,
+    imageUrl: picked.imageUrl,
+    text: picked.formattedText
+  };
+}
+
 module.exports = {
   fetchPechinchouDeals,
   fetchAffiliatedStoresDeals,
+  fetchStorePromos,
+  fetchLiveAmazonDeals,
+  fetchLiveMlDeals,
+  getNextLiveStoreDeal,
   formatSinglePromo,
   parsePriceBRL,
   formatPriceBRL,

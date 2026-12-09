@@ -11,6 +11,7 @@ const path = require('path');
 const { shortenUrl } = require('./linkShortener');
 const { cleanText, cleanPrice, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { fetchOgImage, upgradeToHdImage } = require('./mirror');
+const { getNextLiveStoreDeal } = require('./pechinchouCrawler');
 const rotationState = require('./rotationState');
 const { loadSchedulesConfig, getAwinMerchants } = require('./configLoader');
 const { LRUCache } = require('./lruCache');
@@ -771,12 +772,20 @@ async function getSpecificNikeDeal(index = null) {
   });
 }
 
-async function getSpecificAmazonDeal(index = 0) {
+async function getSpecificAmazonDeal(index = null) {
+  // Prioriza ofertas ao vivo de giro rápido (R$ 15–R$ 120 Prime) para acelerar aprovação e meta 10 vendas/30d da Amazon
+  if (index === null || index === undefined || index >= 0) {
+    try {
+      const liveAmz = await getNextLiveStoreDeal('amazon', index);
+      if (liveAmz && liveAmz.text) return liveAmz;
+    } catch (_) {}
+  }
+
   const list = awinMasterData.amazonDeals && awinMasterData.amazonDeals.length > 0
     ? awinMasterData.amazonDeals
     : (awinMasterData.products || []).filter(p => p.advertiserId === 'amazon' || (p.advertiser && p.advertiser.toLowerCase().includes('amazon')));
   return buildSpecificAwinBrandDeal({
-    index,
+    index: index === null || index === undefined ? 0 : index,
     list,
     mid: 'amazon',
     fallbackUrl: 'https://www.amazon.com.br',
@@ -787,12 +796,20 @@ async function getSpecificAmazonDeal(index = 0) {
   });
 }
 
-async function getSpecificMLDeal(index = 0) {
+async function getSpecificMLDeal(index = null) {
+  // Prioriza ofertas ao vivo frescas do Mercado Livre (já com matt_word=azs5603820 & matt_tool=12773754)
+  if (index === null || index === undefined || index >= 0) {
+    try {
+      const liveMl = await getNextLiveStoreDeal('ml', index);
+      if (liveMl && liveMl.text) return liveMl;
+    } catch (_) {}
+  }
+
   const list = awinMasterData.mlDeals && awinMasterData.mlDeals.length > 0
     ? awinMasterData.mlDeals
     : (awinMasterData.products || []).filter(p => p.advertiserId === 'mercadolivre' || (p.advertiser && p.advertiser.toLowerCase().includes('mercado livre')));
   return buildSpecificAwinBrandDeal({
-    index,
+    index: index === null || index === undefined ? 0 : index,
     list,
     mid: 'mercadolivre',
     fallbackUrl: 'https://www.mercadolivre.com.br',
