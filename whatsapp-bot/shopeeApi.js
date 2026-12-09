@@ -507,7 +507,9 @@ async function fetchTopCommissionShops(options = {}) {
 function buildLiveShopeeOfferCopy(p, shortUrl) {
   const savings = Math.max(0, Number((p.origPrice - p.salePrice).toFixed(2)));
   const hasDiscount = savings >= 1 && p.discPct >= 5;
-  const salesLabel = p.sales >= 1000 ? `${(p.sales / 1000).toFixed(1).replace('.0', '')} mil+` : String(p.sales);
+  const salesLabel = p.sales >= 1000
+    ? `${(p.sales / 1000).toFixed(1).replace('.0', '').replace('.', ',')} mil`
+    : String(p.sales);
 
   let header = '🔥 *ACHADINHO SHOPEE QUE TÁ VALENDO MUITO!* ⚡';
   if (p.salePrice <= 29.90) {
@@ -534,7 +536,7 @@ function buildLiveShopeeOfferCopy(p, shortUrl) {
   }
 
   const proofParts = [];
-  if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (${salesLabel} vendidos)`);
+  if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (${salesLabel}+ vendidos)`);
   proofParts.push(`🏪 ${p.shopName}`);
   const proofLine = `${proofParts.join(' • ')}\n`;
 
