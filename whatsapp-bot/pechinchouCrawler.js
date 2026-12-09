@@ -106,7 +106,9 @@ async function formatSinglePromo(p, storeOverride) {
       cleanUrl.includes('amzn.to/') ||
       cleanUrl.includes('tidd.ly/') ||
       cleanUrl.includes('maga.lu/') ||
-      cleanUrl.includes('shope.ee/')
+      cleanUrl.includes('shope.ee/') ||
+      cleanUrl.includes('shp.ee/') ||
+      (cleanUrl.includes('s.shopee.com.br/') && !cleanUrl.includes('an_redir'))
     ) {
       cleanUrl = await expandUrl(cleanUrl);
     }

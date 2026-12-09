@@ -289,7 +289,7 @@ function getAffiliateUrl(store, title) {
   
   const affiliateBuilders = {
     'Amazon': (urlEnc) => `https://www.amazon.com.br/s?k=${urlEnc}&s=exact-aware-popularity-rank&tag=${AFFILIATE.amazon}`,
-    'Shopee': (urlEnc) => `https://shopee.com.br/search?keyword=${urlEnc}&order=desc&sortBy=sales&utm_source=an_${AFFILIATE.shopee}&utm_medium=affiliates`,
+    'Shopee': (urlEnc) => `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(`https://shopee.com.br/search?keyword=${decodeURIComponent(urlEnc)}&order=desc&sortBy=sales`)}&affiliate_id=${AFFILIATE.shopee}&sub_id=precosmart`,
     'Mercado Livre': (urlEnc) => `https://lista.mercadolivre.com.br/${urlEnc}_OrderId_PRICE*DISCOUNT_NoIndex_True?matt_word=${AFFILIATE.ml}&matt_tool=${AFFILIATE.mlTool}`,
     'Magazine Luiza': (urlEnc) => `https://www.magazinevoce.com.br/${storeSlug}/busca/${urlEnc}/?sort=most-popular`,
     'O Boticário': () => `https://minhaloja.boticario.com.br/redirect/${AFFILIATE.boticario}/?origin=boticario&utm_source=portal_bot&utm_medium=precosmart`,

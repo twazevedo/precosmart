@@ -284,6 +284,7 @@ async function getSpecificShopeeDeal(index = null) {
 
   return {
     type: 'product',
+    id: p.id,
     store: 'Shopee Oficial',
     title: p.title,
     price: brl(p.salePrice),

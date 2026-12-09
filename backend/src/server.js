@@ -197,6 +197,34 @@ app.delete('/api/stores/:id', (req, res) => {
   }
 });
 
+function decorateAffiliateUrl(rawUrl) {
+  const finalUrl = String(rawUrl || '').trim();
+  if (!finalUrl) return finalUrl;
+
+  const amzTag = process.env.AFFILIATE_AMAZON || 'precosmartapp-20';
+  const shpTag = process.env.AFFILIATE_SHOPEE || '18361251220';
+  const meliWord = process.env.AFFILIATE_ML || 'azs5603820';
+  const meliTool = process.env.AFFILIATE_ML_TOOL || '12773754';
+
+  if (finalUrl.includes('amazon.com.br') && amzTag && !finalUrl.includes('tag=')) {
+    return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'tag=' + amzTag;
+  }
+  if (finalUrl.includes('shopee.com.br') && shpTag) {
+    // Preserva link curto oficial nativo s.shopee.com.br/XXXXXX gerado pela Open API
+    if (/^https?:\/\/s\.shopee\.com\.br\/[A-Za-z0-9]+(?:$|[?#])/i.test(finalUrl) && !finalUrl.includes('an_redir')) {
+      return finalUrl;
+    }
+    if (finalUrl.includes('s.shopee.com.br/an_redir') && finalUrl.includes(`affiliate_id=${shpTag}`)) {
+      return finalUrl;
+    }
+    return `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(finalUrl)}&affiliate_id=${shpTag}&sub_id=precosmart_web`;
+  }
+  if (finalUrl.includes('mercadolivre.com.br') && meliWord && !finalUrl.includes('matt_word=')) {
+    return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'matt_word=' + meliWord + '&matt_tool=' + meliTool;
+  }
+  return finalUrl;
+}
+
 // ==========================================
 // COTAÇÕES / PREÇOS
 // ==========================================
@@ -218,7 +246,7 @@ app.get('/api/quotes', (req, res) => {
     query += ' ORDER BY q.quoted_at DESC, q.id DESC LIMIT ?';
     params.push(safeLimit);
 
-    const quotes = db.prepare(query).all(...params);
+    const quotes = db.prepare(query).all(...params).map((q) => ({ ...q, url: decorateAffiliateUrl(q.url) }));
     res.json(quotes);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -276,22 +304,7 @@ app.get('/api/comparison', (req, res) => {
           FROM price_quotes
         ) WHERE rn = 1
       )
-    `).all().map((q) => {
-      let finalUrl = q.url;
-      const amzTag = process.env.AFFILIATE_AMAZON || '';
-      const shpTag = process.env.AFFILIATE_SHOPEE || '';
-      const meliWord = process.env.AFFILIATE_ML || '';
-      const meliTool = process.env.AFFILIATE_ML_TOOL || '12773754';
-
-      if (finalUrl && finalUrl.includes('amazon.com.br') && amzTag && !finalUrl.includes('tag=')) {
-        finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'tag=' + amzTag;
-      } else if (finalUrl && finalUrl.includes('shopee.com.br') && shpTag && !finalUrl.includes('aff_id=')) {
-        finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'aff_id=' + shpTag;
-      } else if (finalUrl && finalUrl.includes('mercadolivre.com.br') && meliWord && !finalUrl.includes('matt_word=')) {
-        finalUrl += (finalUrl.includes('?') ? '&' : '?') + 'matt_word=' + meliWord + '&matt_tool=' + meliTool;
-      }
-      return { ...q, url: finalUrl };
-    });
+    `).all().map((q) => ({ ...q, url: decorateAffiliateUrl(q.url) }));
 
     const comparisonList = products.map((product) => {
       const quotesForProduct = latestQuotes.filter((q) => q.product_id === product.id && q.in_stock === 1);

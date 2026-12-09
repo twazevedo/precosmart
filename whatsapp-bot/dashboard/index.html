@@ -93,8 +93,25 @@
     .btn-yellow   { background: var(--yellow); color: #000; }
     .btn-yellow:hover:not(:disabled) { background: #d97706; transform: translateY(-1px); }
     .btn-red      { background: var(--red); color: #fff; }
+    .btn-shopee   { background: linear-gradient(135deg, #ee4d2d, #ff7337); color: #fff; }
+    .btn-shopee:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
     .btn-outline  { background: transparent; color: var(--text); border: 1px solid var(--border); }
     .btn-outline:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .btn-sm       { padding: 7px 12px; font-size: 0.8rem; border-radius: 8px; }
+    .input-dark {
+      width: 100%; background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; outline: none;
+    }
+    .input-dark:focus { border-color: #ee4d2d; }
+    .shopee-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 700; background: rgba(238,77,45,.15); color: #ff7337; border: 1px solid rgba(238,77,45,.35);
+    }
+    .shopee-deal-row {
+      display: flex; gap: 12px; align-items: center; padding: 10px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--border);
+    }
+    .shopee-deal-row img { width: 54px; height: 54px; object-fit: cover; border-radius: 8px; background: #fff; flex-shrink: 0; }
 
     #log-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
     .log-item {
@@ -190,6 +207,9 @@
         <button class="btn btn-primary" id="btn-send-welcome" disabled onclick="sendWelcome()">
           👋 Enviar Boas-Vindas
         </button>
+        <button class="btn btn-shopee" id="btn-send-shopee" disabled onclick="sendShopeeExtra()">
+          🛍️ Disparar Shopee Comissão Extra
+        </button>
         <button class="btn btn-primary" id="btn-send-boticario" style="background: linear-gradient(135deg, #be185d, #db2777); border: none;" disabled onclick="sendBoticario()">
           🌸 Disparar O Boticário
         </button>
@@ -204,7 +224,7 @@
         <div class="schedule-list">
           <div class="schedule-item"><span class="schedule-time">09:00</span><span class="schedule-desc">☀️ Resumo Matinal</span></div>
           <div class="schedule-item"><span class="schedule-time">12:00</span><span class="schedule-desc">📱 Oferta Almoço (Mobile &amp; Casa)</span></div>
-          <div class="schedule-item"><span class="schedule-time">14h/15h</span><span class="schedule-desc">🛍️ Achadinhos Shopee Curados</span></div>
+          <div class="schedule-item"><span class="schedule-time">14h/15h</span><span class="schedule-desc">🛍️ Shopee Comissão Extra (Open API + 109k)</span></div>
           <div class="schedule-item"><span class="schedule-time">16:00</span><span class="schedule-desc">💻 Produtividade &amp; Periféricos</span></div>
           <div class="schedule-item"><span class="schedule-time">17:30</span><span class="schedule-desc">🎵 Vitrine Oficial TikTok Shop</span></div>
           <div class="schedule-item"><span class="schedule-time">18:00</span><span class="schedule-desc">🎁 Presentes até R$ 50</span></div>
@@ -226,17 +246,64 @@
           <li>Piloto Automático: <strong id="info-autopilot" style="color:#fff">–</strong></li>
           <li>Modo Noturno: <strong id="info-night" style="color:#fff">–</strong></li>
           <li>Trava Exclusiva de Sessão: <strong id="info-lock" style="color:#10b981">–</strong></li>
+          <li>Shopee Open API: <strong id="info-shopee-api" style="color:#ff7337">–</strong></li>
           <li>Alertas monitorados: <strong id="info-alerts" style="color:#fff">0</strong></li>
         </ul>
       </div>
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border-left: 3px solid var(--green);">
         <strong style="color: #fff;">🔒 Segurança &amp; Autenticação</strong>
         <ul style="list-style: none; margin-top: 10px; font-size: 0.85rem; line-height: 1.8; color: var(--muted);">
-          <li>Comandos no chat WhatsApp: <strong style="color:#fff">Desativados (100% silencioso)</strong></li>
+          <li>Comandos no chat WhatsApp: <strong style="color:#10b981">Somente Admin (/shopee, /comissoes)</strong></li>
           <li>Armazenamento da chave: <strong style="color:#fff">Apenas nesta aba (sessionStorage)</strong></li>
           <li>Pausar piloto: <strong style="color:#fff">Preserva todas as ofertas na fila</strong></li>
           <li><a href="javascript:void(0)" onclick="setApiKeyManually()" style="color:var(--accent)">🔑 Definir / Alterar API_SECRET_KEY</a></li>
         </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 20px; border-color: rgba(238,77,45,.35);">
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+      <h2 style="margin:0; color:#ff7337;">🛍️ Central Shopee Open API Pro</h2>
+      <span class="shopee-pill" id="shopee-pro-badge">Verificando API...</span>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:16px;">
+      <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
+        <strong style="color:#fff; display:block; margin-bottom:10px;">🔗 Conversor + Raio-X Instantâneo</strong>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="shopee-url-input" class="input-dark" type="url" placeholder="Cole link Shopee (shopee.com.br, br.shp.ee, s.shopee.com.br)">
+          <button class="btn btn-shopee btn-sm" id="btn-shopee-convert" onclick="convertShopeeLink()" style="white-space:nowrap;">⚡ Converter</button>
+        </div>
+        <div id="shopee-convert-result" style="font-size:0.84rem; color:var(--muted);">
+          Expande encurtadores externos, protege 100% da comissão e gera link nativo <code>s.shopee.com.br</code>.
+        </div>
+      </div>
+
+      <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+          <strong style="color:#fff;">💰 Comissões Oficiais Shopee</strong>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-outline btn-sm" onclick="loadShopeeCommissions(7)">7 dias</button>
+            <button class="btn btn-outline btn-sm" onclick="loadShopeeCommissions(30)">30 dias</button>
+          </div>
+        </div>
+        <div id="shopee-commissions-box" style="font-size:0.85rem; color:var(--muted);">
+          Clique em <strong>7 dias</strong> ou <strong>30 dias</strong> para consultar <code>conversionReport</code> ao vivo.
+        </div>
+      </div>
+    </div>
+
+    <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+        <strong style="color:#fff;">📡 Radar Ao Vivo — Comissão Extra (8%–30%+)</strong>
+        <div style="display:flex; gap:8px; flex:1; max-width:420px;">
+          <input id="shopee-radar-kw" class="input-dark" type="text" placeholder="Ex: air fryer, copo termico, fone (ou vazio = Top Geral)" style="padding:7px 10px; font-size:0.83rem;">
+          <button class="btn btn-shopee btn-sm" id="btn-shopee-radar" onclick="searchShopeeRadar()" style="white-space:nowrap;">🔎 Buscar</button>
+        </div>
+      </div>
+      <div id="shopee-radar-list" style="display:flex; flex-direction:column; gap:8px; font-size:0.84rem; color:var(--muted);">
+        Use o Radar para garimpar produtos Shopee com alta Comissão Extra e disparar em 1 clique no Grupo VIP.
       </div>
     </div>
   </div>
@@ -336,9 +403,16 @@
       $('info-autopilot').textContent = d.isAutoPilotActive ? 'ATIVO ✅' : 'PAUSADO ⏸️';
       $('info-night').textContent     = d.nightMode ? 'ATIVO 🌙' : 'Desativado (24h)';
       $('info-lock').textContent      = d.sessionLocked ? 'PROTEGIDA 🔒' : 'Sem lock';
+      $('info-shopee-api').textContent = d.shopeeApiEnabled
+        ? `ATIVA ⚡ (${(d.shopeeCatalogCount || 0).toLocaleString('pt-BR')} catálogo)`
+        : 'Fallback Catálogo';
+      const spBadge = $('shopee-pro-badge');
+      if (spBadge) {
+        spBadge.textContent = d.shopeeApiEnabled ? '🟢 Open API Conectada' : '🟡 Modo Catálogo Local';
+      }
       $('info-alerts').textContent    = d.activeAlerts ?? 0;
 
-      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-boticario'];
+      const btns = ['btn-send-now', 'btn-send-flash', 'btn-send-welcome', 'btn-send-shopee', 'btn-send-boticario'];
       btns.forEach((id) => { const el = $(id); if (el) el.disabled = !d.connected; });
 
       await fetchQR(d);
@@ -462,6 +536,197 @@
     } catch (_) { toast('❌ Falha na requisição', '#ef4444'); }
     btn.disabled = false; btn.textContent = '👋 Enviar Boas-Vindas';
     fetchLogs();
+  }
+
+  async function sendShopeeExtra() {
+    const btn = $('btn-send-shopee');
+    btn.disabled = true; btn.textContent = 'Garimpando Comissão Extra...';
+    try {
+      const r = await fetch('/api/lancar-shopee', { headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) {
+        const comm = d.commissionPct ? ` (${d.commissionPct}% comissão)` : '';
+        toast(`🛍️ Shopee enfileirada${comm}: ${d.product}`, '#ee4d2d');
+      } else {
+        toast(`❌ Erro: ${d.error}`, '#ef4444'); handleAuthError(d);
+      }
+    } catch (_) { toast('❌ Falha ao disparar Shopee', '#ef4444'); }
+    btn.disabled = false; btn.textContent = '🛍️ Disparar Shopee Comissão Extra';
+    fetchStatus(); fetchLogs();
+  }
+
+  let lastConvertedShopee = null;
+  let lastRadarDeals = [];
+
+  function fmtBRL(val) {
+    return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
+
+  async function copyText(str) {
+    try {
+      await navigator.clipboard.writeText(str);
+      toast('📋 Copiado para a área de transferência!', '#10b981');
+    } catch (_) {
+      prompt('Copie o link abaixo:', str);
+    }
+  }
+
+  async function convertShopeeLink() {
+    const url = ($('shopee-url-input').value || '').trim();
+    if (!url) return toast('Cole uma URL da Shopee primeiro!', '#f59e0b');
+    const btn = $('btn-shopee-convert');
+    const box = $('shopee-convert-result');
+    btn.disabled = true; btn.textContent = '...';
+    box.innerHTML = '<span style="color:var(--muted)">Consultando Shopee Open API...</span>';
+    try {
+      const r = await fetch('/api/shopee/shortlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ url })
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        box.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Falha na conversão')}</span>`;
+      } else {
+        lastConvertedShopee = d;
+        const safeShort = escapeHtml(d.shortLink);
+        if (d.enriched) {
+          box.innerHTML = `
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <strong style="color:#fff">${escapeHtml(d.title)}</strong>
+              <div style="color:var(--text)">
+                💥 <strong>${escapeHtml(fmtBRL(d.salePrice))}</strong>${d.discPct >= 5 ? ` (${d.discPct}% OFF)` : ''}
+                • ⭐ ${Number(d.rating || 0).toFixed(1)} (${d.sales || 0} vendas)
+                • 💰 <strong style="color:#10b981">${d.commissionPct}%</strong> (~${escapeHtml(fmtBRL(d.estCommission))})
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:4px;">
+                <a href="${safeShort}" target="_blank" style="color:#ff7337; font-weight:700;">${safeShort}</a>
+                <button class="btn btn-outline btn-sm" onclick="copyText(lastConvertedShopee.shortLink)">📋 Copiar</button>
+                <button class="btn btn-green btn-sm" onclick="postConvertedShopee()">🚀 Postar no Grupo</button>
+              </div>
+            </div>`;
+        } else {
+          box.innerHTML = `
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <a href="${safeShort}" target="_blank" style="color:#ff7337; font-weight:700;">${safeShort}</a>
+              <button class="btn btn-outline btn-sm" onclick="copyText(lastConvertedShopee.shortLink)">📋 Copiar</button>
+            </div>`;
+        }
+        toast('✅ Link curto oficial Shopee gerado!', '#10b981');
+      }
+    } catch (_) {
+      box.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao consultar Open API.</span>';
+    }
+    btn.disabled = false; btn.textContent = '⚡ Converter';
+  }
+
+  async function postConvertedShopee() {
+    if (!lastConvertedShopee) return;
+    try {
+      const r = await fetch('/api/send-custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          url: lastConvertedShopee.shortLink,
+          text: lastConvertedShopee.formattedCopy || '',
+          imageUrl: lastConvertedShopee.imageUrl || null
+        })
+      });
+      const d = await r.json();
+      if (d.ok) toast('🚀 Oferta Shopee enfileirada no Grupo VIP!', '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Falha ao enviar oferta', '#ef4444'); }
+  }
+
+  async function loadShopeeCommissions(days = 7) {
+    const box = $('shopee-commissions-box');
+    box.innerHTML = `<span style="color:var(--muted)">Consultando últimos ${days} dias...</span>`;
+    try {
+      const r = await fetch(`/api/shopee/comissoes?days=${days}`, { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        box.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Erro ao consultar')}</span>`;
+        return;
+      }
+      const totalPrev = (d.completedCommission || 0) + (d.pendingCommission || 0);
+      box.innerHTML = `
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; margin-bottom:8px;">
+          <div style="background:var(--card); padding:8px; border-radius:8px;">
+            <div style="color:#10b981; font-weight:700;">${escapeHtml(fmtBRL(d.completedCommission))}</div>
+            <div style="font-size:0.72rem;">Concluídas</div>
+          </div>
+          <div style="background:var(--card); padding:8px; border-radius:8px;">
+            <div style="color:#f59e0b; font-weight:700;">${escapeHtml(fmtBRL(d.pendingCommission))}</div>
+            <div style="font-size:0.72rem;">Pendentes</div>
+          </div>
+          <div style="background:var(--card); padding:8px; border-radius:8px;">
+            <div style="color:#fff; font-weight:700;">${escapeHtml(fmtBRL(totalPrev))}</div>
+            <div style="font-size:0.72rem;">Previsto (${d.periodDays}d)</div>
+          </div>
+        </div>
+        <div style="font-size:0.78rem; color:var(--muted)">
+          Conversões: <strong>${d.totalConversions}</strong> • Canceladas: <strong>${d.cancelledCount}</strong>
+        </div>`;
+    } catch (_) {
+      box.innerHTML = '<span style="color:var(--red)">❌ Erro ao consultar comissões.</span>';
+    }
+  }
+
+  async function searchShopeeRadar() {
+    const kw = ($('shopee-radar-kw').value || '').trim();
+    const btn = $('btn-shopee-radar');
+    const list = $('shopee-radar-list');
+    btn.disabled = true; btn.textContent = 'Buscando...';
+    list.innerHTML = '<span style="color:var(--muted)">Consultando productOfferV2 na Shopee Open API...</span>';
+    try {
+      const r = await fetch(`/api/shopee/deals?keyword=${encodeURIComponent(kw)}&limit=6`, { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        list.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Erro ao buscar')}</span>`;
+      } else if (!d.deals || !d.deals.length) {
+        list.innerHTML = '<span style="color:var(--muted)">Nenhum item qualificado com Comissão Extra encontrado para esse filtro.</span>';
+      } else {
+        lastRadarDeals = d.deals;
+        list.innerHTML = d.deals.map((it, idx) => `
+          <div class="shopee-deal-row">
+            <img src="${escapeHtml(it.imageUrl)}" alt="">
+            <div style="flex:1; min-width:0;">
+              <div style="color:#fff; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(it.title)}</div>
+              <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+                💥 <strong style="color:#fff">${escapeHtml(fmtBRL(it.salePrice))}</strong>${it.discPct >= 5 ? ` (${it.discPct}% OFF)` : ''}
+                • ⭐ ${Number(it.rating || 0).toFixed(1)} (${it.sales} vendas)
+                • 💰 <strong style="color:#10b981">${it.commissionPct}%</strong> (+${it.extraCommissionPct}% extra ≈ ${escapeHtml(fmtBRL(it.estCommission))})
+              </div>
+            </div>
+            <button class="btn btn-green btn-sm" onclick="postRadarDeal(${idx})">🚀 Postar</button>
+          </div>
+        `).join('');
+      }
+    } catch (_) {
+      list.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao buscar Radar Shopee.</span>';
+    }
+    btn.disabled = false; btn.textContent = '🔎 Buscar';
+  }
+
+  async function postRadarDeal(idx) {
+    const it = lastRadarDeals[idx];
+    if (!it) return;
+    toast(`🚀 Preparando e enviando: ${it.title.slice(0, 35)}...`, '#ee4d2d');
+    try {
+      const r = await fetch('/api/send-custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ url: it.productLink, imageUrl: it.imageUrl })
+      });
+      const d = await r.json();
+      if (d.ok) toast(`✅ Enfileirado no Grupo VIP: ${it.title.slice(0, 40)}`, '#10b981');
+      else { toast(`❌ ${d.error}`, '#ef4444'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Falha ao postar item do Radar', '#ef4444'); }
   }
 
   async function sendBoticario() {

@@ -34,7 +34,16 @@ const {
 
 const { PRODUCTS, getRandomProduct, getTopDeals, getProductByCategories, getNextMagaluProduct } = require('./catalog');
 const { getNextShopeeProduct, getShopeeCatalogCount, getSpecificShopeeDeal, getNextHolidayGiftDeal } = require('./shopeeCatalog');
-const { isShopeeApiConfigured, fetchConversionReport, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
+const {
+  isShopeeApiConfigured,
+  fetchConversionReport,
+  formatShopeeCommissionSummaryText,
+  generateShortLink: generateShopeeShortLink,
+  lookupShopeeItemByUrl,
+  fetchExtraCommissionOffers,
+  fetchTopCommissionShops,
+  getNextLiveExtraCommissionDeal
+} = require('./shopeeApi');
 const { shortenLinksInText } = require('./linkShortener');
 const { buildOfferMessage, buildMorningMessage, buildWelcomeMessage, buildFlashSaleMessage, buildTikTokShowcaseMessage, buildTikTokProductMessage } = require('./formatter');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
@@ -76,6 +85,7 @@ const {
   isSafePublicUrl,
   isSafePublicUrlAsync,
   processMessageText,
+  replaceAffiliateTags,
   extractProductKeyword,
   extractCanonicalId,
   fetchOgImage,
@@ -129,6 +139,7 @@ const messageStore        = new LRUCache({ maxSize: 1000, ttlMs: 24 * 60 * 60 * 
 const groupMetadataCache  = new LRUCache({ maxSize: 200,  ttlMs: 15 * 60 * 1000 });
 const mediaCache          = new LRUCache({ maxSize: 50,   ttlMs: 6 * 60 * 60 * 1000 });
 const botRequestCounts    = new LRUCache({ maxSize: 1000, ttlMs: 5 * 60 * 1000 });
+const processedCommandIds = new LRUCache({ maxSize: 200,  ttlMs: 2 * 60 * 1000 });
 
 let reconnectTimer        = null;
 let reconnectAttempts     = 0;
@@ -828,7 +839,7 @@ app.post('/api/garimpeiros/run', requireApiAuth, async (req, res) => {
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
         text: d.formattedText,
-        canonicalIds: ['garimpo_' + d.id],
+        canonicalIds: [d.canonicalId, 'garimpo_' + d.id].filter(Boolean),
         title: d.title,
         keyword: d.title,
         source: 'garimpeiros',
@@ -1169,28 +1180,56 @@ app.post('/api/send-flash', requireApiAuth, async (req, res) => {
 });
 
 app.post('/api/send-custom', requireApiAuth, async (req, res) => {
-  if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  if (!isConnected || getTargetJids().length === 0) {
+    return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  }
   const { text, imageUrl, url } = req.body || {};
-  let fullText = text || '';
-  if (url && !fullText.includes(url)) {
+  let finalImageUrl = imageUrl || null;
+  let finalTitle = 'Oferta Personalizada';
+  let fullText = String(text || '').trim();
+  let finalUrl = String(url || '').trim();
+
+  // Converte e blinda automaticamente qualquer link de loja parceira (evita vazamento de comissão)
+  if (finalUrl) {
+    try {
+      const isShopeeLink = /(?:shopee\.com\.br|shp\.ee|shope\.ee)/i.test(finalUrl);
+      if (isShopeeLink && isShopeeApiConfigured() && !fullText) {
+        const looked = await lookupShopeeItemByUrl(finalUrl, ['precosmart']);
+        if (looked?.enriched && looked.formattedCopy) {
+          finalUrl = looked.shortLink || finalUrl;
+          fullText = looked.formattedCopy;
+          finalTitle = looked.title || finalTitle;
+          if (!finalImageUrl && looked.imageUrl) finalImageUrl = looked.imageUrl;
+        } else if (looked?.shortLink) {
+          finalUrl = looked.shortLink;
+        }
+      } else {
+        const converted = await replaceAffiliateTags(finalUrl, fullText || finalTitle);
+        if (converted) finalUrl = converted;
+      }
+    } catch (_) {}
+  }
+
+  if (finalUrl && !fullText.includes(finalUrl)) {
     fullText = fullText
-      ? `${fullText}\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${url}\n\n🛡️ _Compra 100% segura e garantida._`
-      : `🔥 *OFERTA RECOMENDADA PREÇOSMART* 🔥\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${url}\n\n⚡ _Aproveite enquanto durar o estoque!_`;
+      ? `${fullText}\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${finalUrl}\n\n🛡️ _Compra 100% segura e garantida._`
+      : `🔥 *OFERTA RECOMENDADA PREÇOSMART* 🔥\n\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${finalUrl}\n\n⚡ _Aproveite enquanto durar o estoque!_`;
   }
   if (!fullText.trim()) return res.status(400).json({ error: 'Texto ou URL obrigatório.' });
 
   dispatchQueue.enqueue({
-    type: imageUrl ? 'image' : 'text',
-    imageUrl: imageUrl || null,
+    type: finalImageUrl ? 'image' : 'text',
+    imageUrl: finalImageUrl,
     text: fullText,
-    title: 'Oferta Personalizada',
+    title: finalTitle,
+    url: finalUrl || undefined,
     source: 'MANUAL_CUSTOM',
     force: true,
     skipDedup: true
   }, { priority: true, bypassLimit: true });
 
-  logEntry('MANUAL', 'Oferta personalizada enfileirada com sucesso');
-  res.json({ ok: true, queued: true, message: 'Oferta personalizada enfileirada para envio seguro!' });
+  logEntry('MANUAL', `Oferta personalizada enfileirada com sucesso${finalUrl ? ` (${finalUrl.slice(0, 60)})` : ''}`);
+  res.json({ ok: true, queued: true, url: finalUrl || null, title: finalTitle, message: 'Oferta personalizada enfileirada para envio seguro!' });
 });
 
 // ── Rotação Multi-Catálogo (Sempre via DispatchQueue Anti-Ban) ───────────────
@@ -1563,17 +1602,20 @@ app.get('/api/stop-holiday-test', requireApiAuth, (req, res) => {
 });
 
 app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
-  if (!isConnected || !groupJid) return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  if (!isConnected || getTargetJids().length === 0) {
+    return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  }
   try {
     // Prioriza oferta ao vivo com Comissão Extra via Shopee Open API + link curto nativo s.shopee.com.br
     const liveOrCatalogDeal = await getSpecificShopeeDeal();
     if (liveOrCatalogDeal && liveOrCatalogDeal.text) {
+      const storeLabel = liveOrCatalogDeal.store || 'Shopee Oficial';
       const enqueued = dispatchQueue.enqueue({
         type: liveOrCatalogDeal.imageUrl ? 'image' : 'text',
         imageUrl: liveOrCatalogDeal.imageUrl || null,
         text: liveOrCatalogDeal.text,
         title: liveOrCatalogDeal.title,
-        store: liveOrCatalogDeal.store || 'Shopee Oficial',
+        store: storeLabel,
         url: liveOrCatalogDeal.url,
         canonicalIds: liveOrCatalogDeal.rawUrl ? [extractCanonicalId(liveOrCatalogDeal.rawUrl)].filter(Boolean) : [],
         keyword: liveOrCatalogDeal.title,
@@ -1581,13 +1623,16 @@ app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
         force: true
       }, { priority: true, bypassLimit: true });
       if (enqueued.accepted) {
-        logEntry('MANUAL', `Achadinho Shopee enfileirado (${liveOrCatalogDeal.store}): ${liveOrCatalogDeal.title}`);
+        logEntry('MANUAL', `Achadinho Shopee enfileirado (${storeLabel}): ${liveOrCatalogDeal.title}`);
         return res.json({
           ok: true,
           queued: true,
+          store: storeLabel,
           message: 'Achadinho Shopee enfileirado na fila anti-ban!',
           product: liveOrCatalogDeal.title,
+          price: liveOrCatalogDeal.price || null,
           commissionPct: liveOrCatalogDeal.commissionPct || null,
+          extraCommissionPct: liveOrCatalogDeal.extraCommissionPct || null,
           url: liveOrCatalogDeal.url
         });
       }
@@ -1597,9 +1642,12 @@ app.get('/api/lancar-shopee', requireApiAuth, async (req, res) => {
     const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
     if (!p) return res.status(404).json({ error: 'Nenhum produto Shopee encontrado no catálogo' });
     const caption = buildOfferMessage(p);
-    enqueueProductOffer(p, caption, { source: 'MANUAL_SHOPEE', force: true, priority: true, bypassLimit: true });
+    const enqFallback = enqueueProductOffer(p, caption, { source: 'MANUAL_SHOPEE', force: true, priority: true, bypassLimit: true });
+    if (!enqFallback?.accepted) {
+      return res.status(409).json({ ok: false, error: `Oferta não enfileirada (${enqFallback?.reason || 'duplicada'})` });
+    }
     logEntry('MANUAL', 'Achadinho Shopee enfileirado: ' + p.title);
-    res.json({ ok: true, queued: true, message: 'Achadinho Shopee enfileirado na fila anti-ban!', product: p.title });
+    res.json({ ok: true, queued: true, store: 'Shopee Oficial', message: 'Achadinho Shopee enfileirado na fila anti-ban!', product: p.title });
   } catch (err) {
     logEntry('ERROR', 'Erro ao disparar Shopee: ' + err.message);
     res.status(500).json({ error: err.message });
@@ -1630,10 +1678,51 @@ app.post('/api/shopee/shortlink', requireApiAuth, async (req, res) => {
   }
   try {
     const subIds = Array.isArray(req.body?.subIds) ? req.body.subIds : ['precosmart'];
-    const shortLink = await generateShopeeShortLink(originUrl, subIds);
-    if (!shortLink) return res.status(502).json({ error: 'Não foi possível gerar link curto na Shopee Open API.' });
-    res.json({ ok: true, shortLink });
+    const result = await lookupShopeeItemByUrl(originUrl, subIds);
+    if (!result || !result.shortLink) {
+      return res.status(502).json({ error: 'Não foi possível gerar link curto na Shopee Open API.' });
+    }
+    res.json({ ok: true, ...result });
   } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.get('/api/shopee/deals', requireApiAuth, async (req, res) => {
+  if (!isShopeeApiConfigured()) {
+    return res.status(503).json({ error: 'Shopee Open API não configurada no .env.' });
+  }
+  try {
+    const keyword = String(req.query.keyword || '').trim().slice(0, 60);
+    const limit = Math.min(30, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const minCommissionRate = req.query.minCommission !== undefined
+      ? Math.max(0, Math.min(0.8, parseFloat(req.query.minCommission) / 100))
+      : (keyword ? 0.05 : 0.08);
+    const deals = await fetchExtraCommissionOffers({
+      keyword,
+      limit,
+      minCommissionRate,
+      minRating: 4.5,
+      minSales: keyword ? 10 : 25
+    });
+    res.json({ ok: true, keyword: keyword || null, count: deals.length, deals });
+  } catch (err) {
+    logEntry('ERROR', 'Erro ao buscar ofertas Shopee Open API: ' + err.message);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.get('/api/shopee/shops', requireApiAuth, async (req, res) => {
+  if (!isShopeeApiConfigured()) {
+    return res.status(503).json({ error: 'Shopee Open API não configurada no .env.' });
+  }
+  try {
+    const keyword = String(req.query.keyword || '').trim().slice(0, 60);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const shops = await fetchTopCommissionShops({ keyword, limit });
+    res.json({ ok: true, count: shops.length, shops });
+  } catch (err) {
+    logEntry('ERROR', 'Erro ao buscar lojas Shopee Open API: ' + err.message);
     res.status(502).json({ error: err.message });
   }
 });
@@ -2001,10 +2090,26 @@ function setupCronJobs() {
     enqueueScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
   });
 
-  // 14:00 e 15:00 — Achadinhos Shopee
-  const scheduleShopeeSlot = (label) => () => {
+  // 14:00 e 15:00 — Achadinhos Shopee (prioriza ofertas ao vivo com Comissão Extra via Open API + fallback 109k)
+  const scheduleShopeeSlot = (label) => async () => {
     if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
     try {
+      const liveOrCatalogDeal = await getSpecificShopeeDeal();
+      if (liveOrCatalogDeal && liveOrCatalogDeal.text) {
+        dispatchQueue.enqueue({
+          type: liveOrCatalogDeal.imageUrl ? 'image' : 'text',
+          imageUrl: liveOrCatalogDeal.imageUrl || null,
+          text: liveOrCatalogDeal.text,
+          title: liveOrCatalogDeal.title,
+          store: liveOrCatalogDeal.store || 'Shopee Oficial',
+          url: liveOrCatalogDeal.url,
+          canonicalIds: liveOrCatalogDeal.rawUrl ? [extractCanonicalId(liveOrCatalogDeal.rawUrl)].filter(Boolean) : [],
+          keyword: liveOrCatalogDeal.title,
+          source: `CRON_SHOPEE_${label}`
+        });
+        return;
+      }
+
       const fallbackShopee = PRODUCTS.filter((item) => item.quotes.some((q) => q.store === 'Shopee'));
       const p = getNextShopeeProduct() || fallbackShopee[Math.floor(Math.random() * fallbackShopee.length)];
       if (p) {
@@ -2160,6 +2265,185 @@ async function findGroupJid(sock) {
   }
 }
 
+function isOwnerMessage(msg, remoteJid) {
+  if (msg?.key?.fromMe) return true;
+  const rawOwners = process.env.OWNER_NUMBER || '';
+  const ownerList = rawOwners.split(/[,;\s]+/).map((n) => n.replace(/[^0-9]/g, '')).filter(Boolean);
+  if (ownerList.length === 0) return false;
+  const senderPhoneLocal = (msg?.key?.participant || remoteJid || '').replace(/[^0-9]/g, '');
+  if (!senderPhoneLocal) return false;
+  return ownerList.some((owner) => senderPhoneLocal === owner || (owner.length >= 10 && senderPhoneLocal.endsWith(owner)));
+}
+
+async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
+  const cmdId = msg?.key?.id || `${remoteJid}:${text}:${Math.floor(Date.now() / 5000)}`;
+  if (processedCommandIds.has(cmdId)) return;
+  processedCommandIds.set(cmdId, true);
+
+  const reply = async (body) => {
+    try {
+      await sock.sendMessage(remoteJid, { text: body }, { quoted: msg });
+    } catch (e) {
+      logEntry('WARN', `Falha ao responder comando admin: ${e.message}`);
+    }
+  };
+
+  if (!isShopeeApiConfigured()) {
+    await reply('⚠️ *Shopee Open API* não está configurada no `.env` (`SHOPEE_APP_ID` / `SHOPEE_SECRET`).');
+    return;
+  }
+
+  const trimmed = text.trim();
+  const low = trimmed.toLowerCase();
+
+  try {
+    // 1. /comissoes [dias] ou /shopee comissoes [dias]
+    const commMatch = trimmed.match(/^\/(?:comiss[oõ]es|shopee\s+comiss[oõ]es)(?:\s+(\d+))?$/i);
+    if (commMatch) {
+      const days = Math.min(90, Math.max(1, parseInt(commMatch[1], 10) || 7));
+      const report = await fetchConversionReport({ days, limit: 50 });
+      await reply(formatShopeeCommissionSummaryText(report));
+      logEntry('ADMIN_CMD', `Comando /comissoes (${days}d) executado`);
+      return;
+    }
+
+    // 2. /shopee ajuda
+    if (/^\/shopee\s+(?:ajuda|help|\?)$/i.test(trimmed)) {
+      await reply(
+        `🛍️ *COMANDOS ADMIN — SHOPEE OPEN API*\n\n` +
+        `• \`/shopee\` — Prévia de oferta ao vivo com Comissão Extra\n` +
+        `• \`/shopee postar\` — Dispara oferta Comissão Extra no Grupo VIP\n` +
+        `• \`/shopee <link>\` — Raio-X (preço, % comissão, R$ ganho) + link \`s.shopee.com.br\`\n` +
+        `• \`/shopee buscar <termo>\` — Top 3 ofertas ao vivo com Comissão Extra\n` +
+        `• \`/comissoes [dias]\` — Resumo real de comissões (padrão 7 dias)`
+      );
+      return;
+    }
+
+    // 3. /shopee postar | lancar
+    if (/^\/shopee\s+(?:postar|lan[cç]ar|disparar)$/i.test(trimmed)) {
+      if (getTargetJids().length === 0) {
+        await reply('⚠️ Nenhum grupo VIP configurado para disparo.');
+        return;
+      }
+      const deal = await getSpecificShopeeDeal();
+      if (!deal || !deal.text) {
+        await reply('⚠️ Nenhuma oferta Shopee qualificada encontrada agora.');
+        return;
+      }
+      const enq = dispatchQueue.enqueue({
+        type: deal.imageUrl ? 'image' : 'text',
+        imageUrl: deal.imageUrl || null,
+        text: deal.text,
+        title: deal.title,
+        store: deal.store || 'Shopee Oficial (API)',
+        url: deal.url,
+        canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
+        keyword: deal.title,
+        source: 'ADMIN_CMD_SHOPEE',
+        force: true
+      }, { priority: true, bypassLimit: true });
+
+      if (!enq.accepted) {
+        await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+        return;
+      }
+      await reply(
+        `✅ *Achadinho Shopee enfileirado para o Grupo VIP!*\n\n` +
+        `🛒 *${deal.title}*\n` +
+        `💥 Preço: *${deal.price}*\n` +
+        `${deal.commissionPct ? `💰 Comissão: *${deal.commissionPct}%*${deal.extraCommissionPct ? ` (+${deal.extraCommissionPct}% extra)` : ''}\n` : ''}` +
+        `🔗 ${deal.url}`
+      );
+      logEntry('ADMIN_CMD', `Comando /shopee postar enfileirou: ${deal.title}`);
+      return;
+    }
+
+    // 4. /shopee buscar <termo>
+    const searchMatch = trimmed.match(/^\/shopee\s+buscar\s+(.+)$/i);
+    if (searchMatch) {
+      const kw = searchMatch[1].trim();
+      const offers = await fetchExtraCommissionOffers({
+        keyword: kw,
+        limit: 15,
+        minCommissionRate: 0.05,
+        minRating: 4.5,
+        minSales: 10
+      });
+      if (!offers.length) {
+        await reply(`🔍 Nenhum produto qualificado com Comissão Extra encontrado para *"${kw}"*.`);
+        return;
+      }
+      const top3 = offers.slice(0, 3);
+      let out = `🔍 *TOP ${top3.length} SHOPEE COMISSÃO EXTRA — "${kw}"*\n\n`;
+      for (let i = 0; i < top3.length; i++) {
+        const it = top3[i];
+        const short = (await generateShopeeShortLink(it.productLink, ['precosmart'], { skipExpand: true })) || it.offerLink;
+        const priceFmt = Number(it.salePrice).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        const estFmt = Number(it.estCommission).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        out += `*${i + 1}. ${it.title.slice(0, 72)}*\n`;
+        out += `💥 ${priceFmt}${it.discPct >= 5 ? ` (${it.discPct}% OFF)` : ''} • ⭐ ${it.rating.toFixed(1)} (${it.sales} vendas)\n`;
+        out += `💰 Comissão: *${it.commissionPct}%* (~${estFmt}/venda)\n`;
+        out += `🔗 ${short}\n\n`;
+      }
+      await reply(out.trim());
+      logEntry('ADMIN_CMD', `Comando /shopee buscar "${kw}" retornou ${top3.length} itens`);
+      return;
+    }
+
+    // 5. /shopee <url>
+    const urlMatch = trimmed.match(/https?:\/\/[^\s<>]+/i);
+    if (low.startsWith('/shopee') && urlMatch) {
+      const targetUrl = urlMatch[0];
+      if (!/(?:shopee\.com\.br|shp\.ee|shope\.ee)/i.test(targetUrl)) {
+        await reply('⚠️ Envie um link válido da Shopee (`shopee.com.br`, `s.shopee.com.br` ou `br.shp.ee`).');
+        return;
+      }
+      const info = await lookupShopeeItemByUrl(targetUrl, ['precosmart']);
+      if (!info || !info.shortLink) {
+        await reply('⚠️ Não consegui converter esse link na Shopee Open API. Confira se o produto está ativo.');
+        return;
+      }
+      if (info.enriched) {
+        const priceFmt = Number(info.salePrice).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        const estFmt = Number(info.estCommission).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        await reply(
+          `🎯 *RAIO-X SHOPEE + LINK OFICIAL GERADO*\n\n` +
+          `🛒 *${info.title}*\n` +
+          `🏪 ${info.shopName}\n` +
+          `💥 Preço: *${priceFmt}*${info.discPct >= 5 ? ` (${info.discPct}% OFF)` : ''}\n` +
+          `⭐ Nota: *${info.rating.toFixed(1)}/5.0* • 📦 ${info.sales} vendas\n` +
+          `💰 Comissão: *${info.commissionPct}%* (Extra: ${info.extraCommissionPct}%) → *~${estFmt}/venda*\n\n` +
+          `🔗 *Link Curto Oficial:*\n${info.shortLink}`
+        );
+      } else {
+        await reply(`✅ *Link Curto Oficial Shopee Gerado:*\n\n🔗 ${info.shortLink}`);
+      }
+      logEntry('ADMIN_CMD', `Comando /shopee <url> convertido -> ${info.shortLink}`);
+      return;
+    }
+
+    // 6. /shopee (sem argumentos -> prévia de achadinho ao vivo)
+    if (/^\/shopee$/i.test(trimmed)) {
+      const liveDeal = await getNextLiveExtraCommissionDeal();
+      if (!liveDeal) {
+        await reply('⚠️ Nenhuma oferta ao vivo com Comissão Extra disponível neste instante.');
+        return;
+      }
+      const estFmt = Number(liveDeal.estCommission || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      await reply(
+        `⚡ *PRÉVIA SHOPEE COMISSÃO EXTRA* (${liveDeal.commissionPct}% • ~${estFmt}/venda)\n` +
+        `_Envie \`/shopee postar\` para disparar no Grupo VIP._\n\n` +
+        `${liveDeal.text}`
+      );
+      logEntry('ADMIN_CMD', `Comando /shopee prévia gerada: ${liveDeal.title}`);
+    }
+  } catch (err) {
+    logEntry('ERROR', `Erro em comando admin Shopee: ${err.message}`);
+    await reply(`❌ Erro na Shopee Open API: ${err.message}`);
+  }
+}
+
 async function handleIncomingMessage(sock, msg) {
   if (!msg?.message) return;
 
@@ -2182,6 +2466,12 @@ async function handleIncomingMessage(sock, msg) {
 
   if (text) {
     logEntry('MSG_RECV', `[${isGroup ? 'GRUPO' : 'PRIVADO'}] de: ${senderJid} (fromMe: ${!!msg.key.fromMe}) text: "${text.substring(0, 45)}"`);
+  }
+
+  // Comandos rápidos exclusivos do administrador (/shopee, /comissoes) — nunca dispara para membros comuns
+  if (text && /^\/(?:shopee|comiss[oõ]es)(?:\s|$)/i.test(text) && isOwnerMessage(msg, remoteJid)) {
+    await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
+    return;
   }
 
   if (msg.key.fromMe) return;

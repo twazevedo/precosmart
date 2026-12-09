@@ -128,11 +128,36 @@
           <div class="text-xl mb-1">⏱️</div>
           <div class="text-xs font-bold">Teste 30 min (5 em 5)</div>
         </button>
-        <button onclick="triggerBrand('shopee')" class="p-3 bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 rounded-xl text-center active:scale-95 transition border border-amber-500/30 col-span-2">
+        <button onclick="triggerBrand('shopee')" class="p-3 bg-gradient-to-r from-orange-600/30 to-amber-500/20 hover:from-orange-600/40 text-orange-300 rounded-xl text-center active:scale-95 transition border border-orange-500/40 col-span-2">
           <div class="text-xl mb-1">🛍️</div>
-          <div class="text-xs font-bold">Shopee 109k</div>
+          <div class="text-xs font-bold">Shopee API + 109k</div>
         </button>
       </div>
+    </div>
+
+    <!-- Shopee Open API Pro Card -->
+    <div class="bg-slate-900 border border-orange-500/30 rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xs uppercase tracking-wider font-bold text-orange-400">🛍️ Shopee Open API Pro</h2>
+        <span id="shopeeApiBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-orange-500/10 text-orange-300 border border-orange-500/30">Verificando...</span>
+      </div>
+
+      <div class="flex gap-2">
+        <input type="url" id="shopeeShortInput" placeholder="Cole link Shopee (br.shp.ee / shopee.com.br)" class="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-orange-500">
+        <button onclick="convertShopeeMobile()" class="px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs active:scale-95 transition shrink-0">⚡ Converter</button>
+      </div>
+      <div id="shopeeConvertBox" class="hidden bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs space-y-1.5"></div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="loadShopeeCommissionsMobile(7)" class="py-2 px-3 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 font-bold text-xs active:scale-95 transition">
+          💰 Comissões 7d
+        </button>
+        <button onclick="loadShopeeRadarMobile()" class="py-2 px-3 rounded-xl bg-orange-600/20 text-orange-300 border border-orange-500/30 font-bold text-xs active:scale-95 transition">
+          📡 Radar Extra
+        </button>
+      </div>
+      <div id="shopeeCommBox" class="hidden bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs"></div>
+      <div id="shopeeRadarBox" class="hidden space-y-2"></div>
     </div>
 
     <!-- Custom Deal Poster -->
@@ -233,6 +258,10 @@
           if (statusData.botUser?.name) {
             document.getElementById('botUserLabel').innerText = `WhatsApp: ${statusData.botUser.name}`;
           }
+          const shpBadge = document.getElementById('shopeeApiBadge');
+          if (shpBadge) {
+            shpBadge.innerText = statusData.shopeeApiEnabled ? '⚡ Open API Ativa' : '📦 Catálogo 109k';
+          }
         }
 
         // 2. Consulta o status do piloto automático
@@ -318,6 +347,115 @@
         showToast(`✅ Oferta de ${data.store || brand} enviada ao Grupo!`);
       } catch (e) {
         showToast('Falha no envio: ' + e.message, true);
+      }
+    }
+
+    let mobileConvertedShopee = null;
+    let mobileRadarDeals = [];
+
+    function escHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function fmtBrlMobile(v) {
+      return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    }
+
+    async function convertShopeeMobile() {
+      const url = document.getElementById('shopeeShortInput').value.trim();
+      if (!url) return showToast('Cole um link da Shopee!', true);
+      const box = document.getElementById('shopeeConvertBox');
+      box.classList.remove('hidden');
+      box.innerHTML = '<span class="text-slate-400">Consultando Shopee Open API...</span>';
+      try {
+        const res = await fetch(`${apiUrl}/api/shopee/shortlink`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+          body: JSON.stringify({ url })
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || 'Erro HTTP ' + res.status);
+        mobileConvertedShopee = d;
+        const details = d.enriched
+          ? `<div class="font-semibold text-white truncate">${escHtml(d.title)}</div>
+             <div class="text-[11px] text-slate-300">💥 ${escHtml(fmtBrlMobile(d.salePrice))} • 💰 <span class="text-emerald-400 font-bold">${d.commissionPct}%</span> (~${escHtml(fmtBrlMobile(d.estCommission))})</div>`
+          : '';
+        box.innerHTML = `
+          ${details}
+          <div class="text-orange-400 font-bold break-all">${escHtml(d.shortLink)}</div>
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button onclick="navigator.clipboard?.writeText(mobileConvertedShopee.shortLink); showToast('📋 Link copiado!')" class="py-1.5 rounded-lg bg-slate-800 text-slate-200 font-bold text-[11px]">📋 Copiar</button>
+            <button onclick="postMobileShopee(mobileConvertedShopee.shortLink, mobileConvertedShopee.formattedCopy || '', mobileConvertedShopee.imageUrl || null)" class="py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-[11px]">🚀 Postar</button>
+          </div>`;
+        showToast('✅ Link curto Shopee gerado!');
+      } catch (e) {
+        box.innerHTML = `<span class="text-rose-400">❌ ${escHtml(e.message)}</span>`;
+      }
+    }
+
+    async function loadShopeeCommissionsMobile(days = 7) {
+      const box = document.getElementById('shopeeCommBox');
+      box.classList.remove('hidden');
+      box.innerHTML = '<span class="text-slate-400">Consultando comissões...</span>';
+      try {
+        const res = await fetch(`${apiUrl}/api/shopee/comissoes?days=${days}`, {
+          headers: { 'x-api-key': apiKey }
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || 'Erro HTTP ' + res.status);
+        const total = (d.completedCommission || 0) + (d.pendingCommission || 0);
+        box.innerHTML = `
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div><div class="text-emerald-400 font-bold">${escHtml(fmtBrlMobile(d.completedCommission))}</div><div class="text-[10px] text-slate-400">Concluídas</div></div>
+            <div><div class="text-amber-400 font-bold">${escHtml(fmtBrlMobile(d.pendingCommission))}</div><div class="text-[10px] text-slate-400">Pendentes</div></div>
+            <div><div class="text-white font-bold">${escHtml(fmtBrlMobile(total))}</div><div class="text-[10px] text-slate-400">Previsto (${d.periodDays}d)</div></div>
+          </div>`;
+      } catch (e) {
+        box.innerHTML = `<span class="text-rose-400">❌ ${escHtml(e.message)}</span>`;
+      }
+    }
+
+    async function loadShopeeRadarMobile() {
+      const box = document.getElementById('shopeeRadarBox');
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="text-xs text-slate-400">Buscando ofertas Comissão Extra...</div>';
+      try {
+        const res = await fetch(`${apiUrl}/api/shopee/deals?limit=4`, {
+          headers: { 'x-api-key': apiKey }
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || 'Erro HTTP ' + res.status);
+        mobileRadarDeals = d.deals || [];
+        if (!mobileRadarDeals.length) {
+          box.innerHTML = '<div class="text-xs text-slate-400">Nenhuma oferta qualificada agora.</div>';
+          return;
+        }
+        box.innerHTML = mobileRadarDeals.map((it, idx) => `
+          <div class="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2">
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-semibold text-white truncate">${escHtml(it.title)}</div>
+              <div class="text-[10px] text-slate-400">💥 ${escHtml(fmtBrlMobile(it.salePrice))} • 💰 <span class="text-emerald-400 font-bold">${it.commissionPct}%</span></div>
+            </div>
+            <button onclick="postMobileShopee(mobileRadarDeals[${idx}].productLink, '', mobileRadarDeals[${idx}].imageUrl)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shrink-0">🚀</button>
+          </div>`).join('');
+      } catch (e) {
+        box.innerHTML = `<div class="text-xs text-rose-400">❌ ${escHtml(e.message)}</div>`;
+      }
+    }
+
+    async function postMobileShopee(url, text, imageUrl) {
+      showToast('🚀 Enfileirando oferta Shopee no Grupo VIP...');
+      try {
+        const res = await fetch(`${apiUrl}/api/send-custom`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+          body: JSON.stringify({ url, text, imageUrl })
+        });
+        const d = await res.json();
+        if (!res.ok || d.ok === false) throw new Error(d.error || 'Erro HTTP ' + res.status);
+        showToast('✅ Oferta Shopee enfileirada no Grupo VIP!');
+      } catch (e) {
+        showToast('Falha ao postar: ' + e.message, true);
       }
     }
 

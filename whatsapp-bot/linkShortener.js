@@ -186,7 +186,7 @@ async function shortenUrl(longUrl) {
   }
 
   // 1.5 Tentativa Oficial Shopee Affiliate Open API (s.shopee.com.br/XXXXXX)
-  if (isShopeeApiConfigured() && /shopee\.com\.br/i.test(cleanUrl)) {
+  if (isShopeeApiConfigured() && /(?:shopee\.com\.br|shp\.ee|shope\.ee)/i.test(cleanUrl)) {
     try {
       let originUrl = cleanUrl;
       if (cleanUrl.includes('s.shopee.com.br/an_redir')) {

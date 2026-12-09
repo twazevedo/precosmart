@@ -87,6 +87,14 @@ services:
         value: "22"
       - key: NODE_ENV
         value: production
+      - key: AFFILIATE_AMAZON
+        value: "precosmartapp-20"
+      - key: AFFILIATE_ML
+        value: "azs5603820"
+      - key: AFFILIATE_ML_TOOL
+        value: "12773754"
+      - key: AFFILIATE_SHOPEE
+        value: "18361251220"
       - key: API_SECRET_KEY
         fromService:
           type: web

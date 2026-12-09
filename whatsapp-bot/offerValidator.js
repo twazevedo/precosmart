@@ -80,10 +80,21 @@ function verifyAffiliateUrl(rawUrl, env = process.env) {
     return { ok: true };
   }
 
-  // Shopee
+  // Shopee — bloqueia encurtadores externos não convertidos (br.shp.ee / shope.ee) e exige parâmetro oficial válido
+  if (host.endsWith('shp.ee') || host.endsWith('shope.ee')) {
+    return { ok: false, reason: 'unconverted_shopee_shortlink' };
+  }
   if (host.includes('shopee.')) {
     const shpId = String(env.AFFILIATE_SHOPEE || AFFILIATE.shopee || '18361251220');
-    if (!clean.includes(shpId)) {
+    if (host === 's.shopee.com.br' && parsed.pathname.includes('an_redir')) {
+      if (parsed.searchParams.get('affiliate_id') !== shpId) {
+        return { ok: false, reason: 'missing_affiliate_tag:shopee' };
+      }
+      return { ok: true };
+    }
+    const mmp = parsed.searchParams.get('mmp_pid') || '';
+    const utm = parsed.searchParams.get('utm_source') || '';
+    if (mmp !== `an_${shpId}` && utm !== `an_${shpId}`) {
       return { ok: false, reason: 'missing_affiliate_tag:shopee' };
     }
     return { ok: true };

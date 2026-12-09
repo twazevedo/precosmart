@@ -7,7 +7,13 @@ const { AFFILIATE } = require('./catalog');
 const { evaluateDeal } = require('./dealScore');
 const { extractPriceFromText } = require('./alerts');
 const { getAwinMerchants } = require('./configLoader');
-const { isShopeeApiConfigured, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
+const {
+  isShopeeApiConfigured,
+  isShopeeShortUrl,
+  expandShopeeShortUrl,
+  normalizeShopeeOriginUrl,
+  generateShortLink: generateShopeeShortLink
+} = require('./shopeeApi');
 const LRUCache = require('./lruCache');
 
 const urlRegex = /(https?:\/\/[^\s<>]+)/g;
@@ -408,27 +414,31 @@ async function replaceAffiliateTags(longUrl, productKeyword, depth = 0) {
       return urlObj.toString();
     }
 
-    // 2. Shopee (prioriza link curto nativo oficial via Open API; fallback an_redir/parametros)
+    // 2. Shopee (expande qualquer encurtador anti-vazamento -> link curto nativo Open API -> fallback an_redir oficial)
     if (host.includes('shopee.') || host.includes('shope.ee') || host.includes('shp.ee')) {
-      const shpId = process.env.AFFILIATE_SHOPEE || AFFILIATE.shopee;
-      if (isShopeeApiConfigured()) {
-        let originForApi = cleanInputUrl;
-        if (host === 's.shopee.com.br' && urlObj.searchParams.has('origin_link')) {
-          originForApi = urlObj.searchParams.get('origin_link') || cleanInputUrl;
+      const shpId = process.env.AFFILIATE_SHOPEE || AFFILIATE.shopee || '18361251220';
+      let workingUrl = cleanInputUrl;
+
+      // Expande encurtadores Shopee (br.shp.ee, shope.ee, s.shopee.com.br/XXXXX de terceiros) para nunca vazar comissão
+      if (isShopeeShortUrl(workingUrl)) {
+        const expandedShp = await expandShopeeShortUrl(workingUrl);
+        workingUrl = isShopeeShortUrl(expandedShp) ? await expandUrl(expandedShp) : expandedShp;
+        if (isShopeeShortUrl(workingUrl)) {
+          return '';
         }
-        const nativeShort = await generateShopeeShortLink(originForApi, ['precosmart']);
+      }
+
+      const normalizedOrigin = normalizeShopeeOriginUrl(workingUrl);
+      if (!normalizedOrigin || !/shopee\.com\.br/i.test(normalizedOrigin)) {
+        return '';
+      }
+
+      if (isShopeeApiConfigured()) {
+        const nativeShort = await generateShopeeShortLink(normalizedOrigin, ['precosmart'], { skipExpand: true });
         if (nativeShort) return nativeShort;
       }
-      if (host === 's.shopee.com.br' && urlObj.searchParams.has('origin_link')) {
-        urlObj.searchParams.set('affiliate_id', shpId);
-        urlObj.searchParams.set('sub_id', 'precosmart');
-        return urlObj.toString();
-      }
-      ['uls_trackid', 'utm_campaign', 'utm_content', 'utm_term', 'aff_id'].forEach((p) => urlObj.searchParams.delete(p));
-      urlObj.searchParams.set('mmp_pid', 'an_' + shpId);
-      urlObj.searchParams.set('utm_source', 'an_' + shpId);
-      urlObj.searchParams.set('utm_medium', 'affiliates');
-      return urlObj.toString();
+
+      return `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(normalizedOrigin)}&affiliate_id=${shpId}&sub_id=precosmart`;
     }
 
     // 3. Mercado Livre (etiqueta oficial = matt_word, ferramenta oficial = matt_tool numérico)
@@ -643,12 +653,17 @@ async function processMessageText(text) {
 function extractCanonicalId(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
 
-  // Desempacota links AWIN (ued=) antes de extrair ID do produto
+  // Desempacota links AWIN (ued=) e Shopee an_redir (origin_link=) antes de extrair ID do produto
   let url = stripTrailingPunctuation(rawUrl.trim());
   if (url.includes('awin1.com') && url.includes('ued=')) {
     const uedM = url.match(/[?&]ued=([^&]+)/);
     if (uedM) {
       try { url = decodeURIComponent(uedM[1]); } catch (_) {}
+    }
+  } else if (url.includes('s.shopee.com.br/an_redir') && url.includes('origin_link=')) {
+    const origM = url.match(/[?&]origin_link=([^&]+)/);
+    if (origM) {
+      try { url = decodeURIComponent(origM[1]); } catch (_) {}
     }
   }
 
@@ -660,8 +675,8 @@ function extractCanonicalId(rawUrl) {
   const mlMatch = url.match(/(MLB-?\d{6,14})/i);
   if (mlMatch) return 'ml_' + mlMatch[1].replace('-', '').toUpperCase();
 
-  // Shopee Item ID
-  const shpMatch = url.match(/\/product\/\d+\/(\d+)/i) || url.match(/i\.\d+\.(\d+)/i);
+  // Shopee Item ID (/product/, /opaanlp/ e -i.shopId.itemId)
+  const shpMatch = url.match(/\/(?:product|opaanlp)\/\d+\/(\d+)/i) || url.match(/i\.\d+\.(\d+)/i);
   if (shpMatch) return 'shp_' + shpMatch[1];
 
   // KaBuM! Produto ID

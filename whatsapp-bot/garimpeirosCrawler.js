@@ -6,6 +6,9 @@
 'use strict';
 
 const axios = require('axios');
+const { expandUrl, replaceAffiliateTags, isCompetitorUrl, extractCanonicalId } = require('./mirror');
+const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
+const { shortenUrl } = require('./linkShortener');
 
 async function fetchJson(url) {
   try {
@@ -27,6 +30,9 @@ function unpackRawStoreUrl(rawUrl) {
   if (!rawUrl) return '';
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.searchParams.has('origin_link')) {
+      return decodeURIComponent(parsed.searchParams.get('origin_link'));
+    }
     if (parsed.searchParams.has('ued')) {
       return decodeURIComponent(parsed.searchParams.get('ued'));
     }
@@ -106,21 +112,51 @@ async function fetchAllGarimpeirosDeals(limitPerCategory = 5) {
     console.error('Erro ao coletar promoções do Garimpeiros:', err.message);
   }
 
-  // 3. Formata cada promoção para a estrutura oficial do PreçoSmart
+  // 3. Formata cada promoção para a estrutura oficial do PreçoSmart (com expansão e tag de afiliado obrigatória)
   const formattedDeals = [];
 
   for (const item of deals) {
-    const storeUrl = unpackRawStoreUrl(item.link);
-    const storeName = item.loja?.nome || item.loja || 'Loja Parceira';
+    const rawTitle = String(item.nome || '').trim();
+    const title = cleanProductTitle(rawTitle);
+    if (!title || isForeignOrIncompatibleProduct(title)) continue;
+
+    let storeUrl = unpackRawStoreUrl(item.link);
+    if (!storeUrl) continue;
+
+    try {
+      if (/(?:meli\.la|bit\.ly|amzn\.to|tidd\.ly|maga\.lu|shope\.ee|shp\.ee|s\.shopee\.com\.br\/(?!an_redir))/i.test(storeUrl)) {
+        storeUrl = await expandUrl(storeUrl);
+      }
+    } catch (_) {}
+
+    if (!storeUrl || isCompetitorUrl(storeUrl)) continue;
+
+    let affiliateUrl = '';
+    try {
+      affiliateUrl = await replaceAffiliateTags(storeUrl, title);
+    } catch (_) {
+      affiliateUrl = '';
+    }
+    if (!affiliateUrl || isCompetitorUrl(affiliateUrl)) continue;
+
+    const canonicalId = extractCanonicalId(storeUrl) || extractCanonicalId(affiliateUrl);
+    if (affiliateUrl.length > 80 && !affiliateUrl.includes('amazon.com.br/dp/')) {
+      try {
+        const short = await shortenUrl(affiliateUrl);
+        if (short) affiliateUrl = short;
+      } catch (_) {}
+    }
+
+    const storeName = cleanText(item.loja?.nome || item.loja || 'Loja Parceira');
     const priceCurrent = item.preco_novo ? Number(item.preco_novo).toFixed(2).replace('.', ',') : null;
     const priceOld = item.preco_original && Number(item.preco_original) > 0 ? Number(item.preco_original).toFixed(2).replace('.', ',') : null;
-    const couponCode = (item.cupom || item.cupom2 || item.cupom3 || '').trim();
+    const couponCode = cleanText((item.cupom || item.cupom2 || item.cupom3 || '').trim());
     const imageUrl = item.gcs_imagem_600 || item.gcs_imagem_300 || item.gcs_imagem_1080 || null;
 
-    const payMethod = typeof item.pagamento === 'string' ? item.pagamento : (item.pagamento?.nome || 'à vista / Pix');
-    let messageDraft = `🔥 *${item.nome.trim()}*\n\n`;
+    const payMethod = cleanText(typeof item.pagamento === 'string' ? item.pagamento : (item.pagamento?.nome || 'à vista / Pix'));
+    let messageDraft = `🔥 *${title}*\n\n`;
     messageDraft += `🏪 Loja: *${storeName}*\n`;
-    if (priceOld) {
+    if (priceOld && priceCurrent && Number(item.preco_original) > Number(item.preco_novo)) {
       messageDraft += `📉 De: ~R$ ${priceOld}~\n`;
     }
     if (priceCurrent) {
@@ -129,14 +165,16 @@ async function fetchAllGarimpeirosDeals(limitPerCategory = 5) {
     if (couponCode) {
       messageDraft += `🎟️ Cupom: *${couponCode}*\n`;
     }
-    messageDraft += `\n🛒 *Link da Promoção:* ${storeUrl}\n\n`;
+    messageDraft += `\n👉 *COMPRE COM DESCONTO AQUI:*\n🔗 ${affiliateUrl}\n\n`;
     messageDraft += `⚡ _Garimpado via PreçoSmart Oficial_`;
 
     formattedDeals.push({
       id: item.id,
-      title: item.nome,
+      canonicalId,
+      title,
       store: storeName,
       rawUrl: storeUrl,
+      affiliateUrl,
       priceCurrent,
       priceOld,
       coupon: couponCode,

@@ -1,10 +1,12 @@
 /**
- * @file shopeeApi.js — Cliente Oficial Shopee Affiliate Open API (GraphQL + SHA256)
+ * @file shopeeApi.js — Cliente Oficial Completo Shopee Affiliate Open API (GraphQL + SHA256)
  * @description Conecta diretamente em https://open-api.affiliate.shopee.com.br/graphql usando
  * apenas axios + crypto nativo (zero dependências extras):
- *   1. generateShortLink -> links curtos oficiais nativos https://s.shopee.com.br/XXXXXX
- *   2. productOfferV2    -> caçador ao vivo de produtos com Comissão Extra alta (8%–30%+) + vendas reais
- *   3. conversionReport  -> relatório oficial de vendas e comissões (pendentes/concluídas/canceladas)
+ *   1. generateShortLink   -> links curtos oficiais nativos https://s.shopee.com.br/XXXXXX (com expansão anti-vazamento)
+ *   2. lookupShopeeItem    -> consulta instantânea por URL/itemId (preço real, desconto, nota, vendas, % Extra, foto HD)
+ *   3. productOfferV2      -> caçador ao vivo de produtos com Comissão Extra alta (8%–30%+) + vendas reais
+ *   4. shopOfferV2         -> lojas oficiais/preferidas com maior comissão extra
+ *   5. conversionReport    -> relatório oficial de vendas e comissões (pendentes/concluídas/canceladas)
  *
  * Segurança: SHOPEE_APP_ID e SHOPEE_SECRET são lidos exclusivamente de process.env (.env local)
  * e NUNCA são logados ou expostos em respostas HTTP.
@@ -66,7 +68,7 @@ function isShopeeApiConfigured(env = process.env) {
 
 /**
  * Monta o cabeçalho oficial de autenticação SHA256 da Shopee Affiliate Open API.
- * Formula oficial: SHA256(AppId + Timestamp + Payload + Secret)
+ * Fórmula oficial: SHA256(AppId + Timestamp + Payload + Secret)
  */
 function buildAuthHeader(appId, secret, payload, timestampSec = Math.floor(Date.now() / 1000)) {
   const ts = String(timestampSec);
@@ -78,18 +80,90 @@ function buildAuthHeader(appId, secret, payload, timestampSec = Math.floor(Date.
 }
 
 /**
+ * Extrai (shopId, itemId) de qualquer URL expandida da Shopee.
+ */
+function extractShopeeIds(url) {
+  const clean = String(url || '').trim();
+  const m = clean.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/) || clean.match(/-i\.(\d+)\.(\d+)/);
+  if (m) return { shopId: m[1], itemId: m[2] };
+  return null;
+}
+
+/**
+ * Detecta se a URL é um encurtador da Shopee que precisa ser expandido antes de gerar link próprio
+ * (impede vazamento de comissão ao re-encurtar links de terceiros como br.shp.ee / shope.ee / s.shopee.com.br).
+ */
+function isShopeeShortUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    if (host.endsWith('shp.ee') || host.endsWith('shope.ee')) return true;
+    if (host === 's.shopee.com.br' && !u.pathname.includes('an_redir')) return true;
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * Expande redirects HTTP de encurtadores Shopee (br.shp.ee, shope.ee, s.shopee.com.br)
+ * com limite de saltos e validação de host estrita (apenas domínios Shopee).
+ */
+async function expandShopeeShortUrl(rawUrl, opts = {}) {
+  let current = String(rawUrl || '').trim().replace(/[.,;:!?*_~)\]}>]+$/, '');
+  if (!current) return '';
+  if (!isShopeeShortUrl(current)) return current;
+
+  const httpClient = opts.httpClient || axios;
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+  };
+
+  for (let hop = 0; hop < 5; hop++) {
+    try {
+      const res = await httpClient.get(current, {
+        headers,
+        maxRedirects: 0,
+        timeout: opts.timeoutMs || 6000,
+        validateStatus: () => true
+      });
+      const loc = res?.headers?.location;
+      if (!loc || res.status < 300 || res.status >= 400) break;
+      const next = new URL(loc, current).toString();
+      const nextHost = new URL(next).hostname.toLowerCase();
+      if (!/(?:shopee\.com\.br|shp\.ee|shope\.ee)$/i.test(nextHost)) break;
+      current = next;
+      if (extractShopeeIds(current)) break;
+    } catch (_) {
+      break;
+    }
+  }
+  return current;
+}
+
+/**
  * Normaliza uma URL da Shopee removendo parâmetros de rastreamento de terceiros.
  */
 function normalizeShopeeOriginUrl(rawUrl) {
-  const clean = String(rawUrl || '').trim();
+  const clean = String(rawUrl || '').trim().replace(/[.,;:!?*_~)\]}>]+$/, '');
   if (!clean) return '';
-  const m = clean.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/) || clean.match(/-i\.(\d+)\.(\d+)/);
-  if (m) {
-    return `https://shopee.com.br/product/${m[1]}/${m[2]}`;
+
+  // Se vier um an_redir, extrai o origin_link interno primeiro
+  if (clean.includes('s.shopee.com.br/an_redir')) {
+    try {
+      const u = new URL(clean);
+      const inner = u.searchParams.get('origin_link');
+      if (inner) return normalizeShopeeOriginUrl(inner);
+    } catch (_) {}
+  }
+
+  const ids = extractShopeeIds(clean);
+  if (ids) {
+    return `https://shopee.com.br/product/${ids.shopId}/${ids.itemId}`;
   }
   try {
     const u = new URL(clean);
-    ['uls_trackid', 'utm_campaign', 'utm_content', 'utm_term', 'utm_source', 'utm_medium', 'mmp_pid', 'aff_id', 'd_id', 'share_channel_code'].forEach((p) => {
+    ['uls_trackid', 'utm_campaign', 'utm_content', 'utm_term', 'utm_source', 'utm_medium', 'mmp_pid', 'aff_id', 'd_id', 'share_channel_code', 'rModelId', 'extraParams', 'gads_t_sig'].forEach((p) => {
       u.searchParams.delete(p);
     });
     return u.toString();
@@ -134,12 +208,22 @@ async function graphqlRequest(query, variables = null, opts = {}) {
 
 /**
  * Gera um link curto oficial nativo da Shopee (`https://s.shopee.com.br/XXXXXX`)
- * com subIds rastreáveis (padrão: ["precosmart"]). Retorna null se a API não estiver ativa ou falhar.
+ * com subIds rastreáveis (padrão: ["precosmart"]).
+ * Expande automaticamente encurtadores (br.shp.ee, shope.ee, s.shopee.com.br de terceiros)
+ * para garantir 100% de atribuição na conta do afiliado.
  */
 async function generateShortLink(originUrl, subIds = ['precosmart'], opts = {}) {
   if (!isShopeeApiConfigured(opts.env)) return null;
-  const normalized = normalizeShopeeOriginUrl(originUrl);
-  if (!normalized || !normalized.toLowerCase().includes('shopee.')) return null;
+
+  let resolved = String(originUrl || '').trim();
+  if (!resolved) return null;
+
+  if (isShopeeShortUrl(resolved) && opts.skipExpand !== true) {
+    resolved = await expandShopeeShortUrl(resolved, opts);
+  }
+
+  const normalized = normalizeShopeeOriginUrl(resolved);
+  if (!normalized || !/shopee\.com\.br/i.test(normalized)) return null;
 
   const cleanSubIds = (Array.isArray(subIds) ? subIds : [subIds])
     .map((s) => String(s || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32))
@@ -176,17 +260,20 @@ async function generateShortLink(originUrl, subIds = ['precosmart'], opts = {}) 
 /**
  * Normaliza e filtra um nó bruto retornado por `productOfferV2`.
  */
-function normalizeOfferNode(node) {
+function normalizeOfferNode(node, { allowAnyTitle = false } = {}) {
   if (!node || !node.itemId || !node.productName || !node.imageUrl) return null;
 
   const title = cleanProductTitle(String(node.productName));
-  if (!title || title.length < 6) return null;
+  if (!title || title.length < 4) return null;
 
-  const ascii = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  if (BANNED_LOW_DESIRE.test(ascii) || isForeignOrIncompatibleProduct(title)) return null;
+  if (!allowAnyTitle) {
+    const ascii = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (BANNED_LOW_DESIRE.test(ascii) || isForeignOrIncompatibleProduct(title)) return null;
+  }
 
   const salePrice = parseFloat(node.priceMin) || 0;
   if (salePrice <= 0) return null;
+  const priceMax = parseFloat(node.priceMax) || salePrice;
 
   const discPct = Math.max(0, Math.min(95, parseInt(node.priceDiscountRate, 10) || 0));
   const origPrice = discPct >= 5 && discPct < 95
@@ -207,6 +294,7 @@ function normalizeOfferNode(node) {
     title,
     shopName: cleanText(node.shopName || 'Shopee Oficial'),
     salePrice,
+    priceMax,
     origPrice,
     discPct,
     rating,
@@ -217,8 +305,75 @@ function normalizeOfferNode(node) {
     commissionRate: totalRate,
     sellerCommissionRate: sellerRate,
     shopeeCommissionRate: shopeeRate,
-    estCommission
+    commissionPct: Math.round(totalRate * 1000) / 10,
+    extraCommissionPct: Math.round(sellerRate * 1000) / 10,
+    estCommission: Number(estCommission.toFixed(2))
   };
+}
+
+/**
+ * Consulta instantânea de qualquer produto Shopee por URL ou itemId:
+ * - Expande br.shp.ee / shope.ee / s.shopee.com.br
+ * - Busca título, preço real, desconto, nota, vendas, foto HD e % Comissão Extra via productOfferV2(itemId)
+ * - Gera link curto nativo s.shopee.com.br rastreado com subIds
+ */
+async function lookupShopeeItemByUrl(rawUrl, subIds = ['precosmart'], opts = {}) {
+  if (!isShopeeApiConfigured(opts.env)) return null;
+
+  let resolved = String(rawUrl || '').trim();
+  if (!resolved) return null;
+
+  if (isShopeeShortUrl(resolved) && opts.skipExpand !== true) {
+    resolved = await expandShopeeShortUrl(resolved, opts);
+  }
+  const normalized = normalizeShopeeOriginUrl(resolved);
+  const ids = extractShopeeIds(normalized);
+  const shortLink = await generateShortLink(normalized, subIds, { ...opts, skipExpand: true });
+
+  if (!ids || !ids.itemId) {
+    return shortLink ? { originUrl: normalized, shortLink, enriched: false } : null;
+  }
+
+  try {
+    const query = `{
+      productOfferV2(itemId: ${ids.itemId}, limit: 1) {
+        nodes {
+          itemId shopId productName priceMin priceMax priceDiscountRate
+          commissionRate sellerCommissionRate shopeeCommissionRate commission
+          sales ratingStar imageUrl shopName productLink offerLink
+        }
+      }
+    }`;
+    const data = await graphqlRequest(query, null, opts);
+    const node = data?.productOfferV2?.nodes?.[0] || null;
+    if (!node) {
+      return {
+        shopId: ids.shopId,
+        itemId: ids.itemId,
+        originUrl: normalized,
+        shortLink: shortLink || '',
+        enriched: false
+      };
+    }
+
+    const item = normalizeOfferNode(node, { allowAnyTitle: true });
+    if (!item) {
+      return { shopId: ids.shopId, itemId: ids.itemId, originUrl: normalized, shortLink: shortLink || '', enriched: false };
+    }
+    const finalShort = shortLink || item.offerLink;
+    return {
+      ...item,
+      originUrl: normalized,
+      shortLink: finalShort,
+      enriched: true,
+      formattedCopy: buildLiveShopeeOfferCopy(item, finalShort)
+    };
+  } catch (err) {
+    console.warn(`[ShopeeAPI] Falha em lookupShopeeItemByUrl (${ids.itemId}): ${err.message}`);
+    return shortLink
+      ? { shopId: ids.shopId, itemId: ids.itemId, originUrl: normalized, shortLink, enriched: false }
+      : null;
+  }
 }
 
 /**
@@ -240,6 +395,9 @@ async function fetchExtraCommissionOffers(options = {}) {
   if (keyword) {
     args.unshift(`keyword: ${JSON.stringify(keyword)}`);
     if (options.isAMSOffer !== false) args.push(`isAMSOffer: true`);
+  }
+  if (options.isKeySeller === true) {
+    args.push(`isKeySeller: true`);
   }
 
   const query = `{
@@ -291,6 +449,50 @@ async function fetchExtraCommissionOffers(options = {}) {
     return filtered;
   } catch (err) {
     console.warn(`[ShopeeAPI] Falha ao buscar productOfferV2 (${keyword || 'geral'}): ${err.message}`);
+    return [];
+  }
+}
+
+/**
+ * Consulta lojas oficiais/preferidas da Shopee com alta taxa de comissão (`shopOfferV2`).
+ */
+async function fetchTopCommissionShops(options = {}) {
+  if (!isShopeeApiConfigured(options.env)) return [];
+
+  const keyword = typeof options.keyword === 'string' ? options.keyword.trim() : '';
+  const limit = Math.min(30, Math.max(1, Number(options.limit) || 15));
+  const minRating = options.minRating !== undefined ? Number(options.minRating) : 4.7;
+  const minCommissionRate = options.minCommissionRate !== undefined ? Number(options.minCommissionRate) : 0.08;
+
+  const args = [`sortType: 2`, `limit: ${limit}`, `page: 1`];
+  if (keyword) args.unshift(`keyword: ${JSON.stringify(keyword)}`);
+
+  const query = `{
+    shopOfferV2(${args.join(', ')}) {
+      nodes {
+        shopId shopName commissionRate ratingStar imageUrl offerLink originalLink shopType sellerCommCoveRatio
+      }
+      pageInfo { page limit hasNextPage }
+    }
+  }`;
+
+  try {
+    const data = await graphqlRequest(query, null, options);
+    const nodes = data?.shopOfferV2?.nodes || [];
+    return nodes
+      .map((s) => ({
+        shopId: String(s.shopId || ''),
+        shopName: cleanText(s.shopName || ''),
+        commissionRate: parseFloat(s.commissionRate) || 0,
+        commissionPct: Math.round((parseFloat(s.commissionRate) || 0) * 1000) / 10,
+        rating: parseFloat(s.ratingStar) || 0,
+        imageUrl: s.imageUrl || '',
+        offerLink: s.offerLink || '',
+        originalLink: s.originalLink || ''
+      }))
+      .filter((s) => s.shopName && s.rating >= minRating && s.commissionRate >= minCommissionRate && s.offerLink);
+  } catch (err) {
+    console.warn(`[ShopeeAPI] Falha ao buscar shopOfferV2: ${err.message}`);
     return [];
   }
 }
@@ -366,7 +568,6 @@ async function getNextLiveExtraCommissionDeal(options = {}) {
       httpClient: options.httpClient
     });
 
-    // Se a palavra-chave específica retornou pouco, complementa com Top Vendidos Gerais
     if (fresh.length < 3 && kw !== '') {
       const general = await fetchExtraCommissionOffers({
         keyword: '',
@@ -380,7 +581,6 @@ async function getNextLiveExtraCommissionDeal(options = {}) {
       fresh = [...fresh, ...general];
     }
 
-    // Remove duplicatas por itemId e itens já servidos nas últimas 24h
     const seen = new Set();
     livePool = fresh.filter((it) => {
       if (seen.has(it.itemId) || recentlyServedItemIds.has(it.itemId)) return false;
@@ -395,8 +595,7 @@ async function getNextLiveExtraCommissionDeal(options = {}) {
 
   recentlyServedItemIds.set(picked.itemId, true);
 
-  // Gera link curto nativo com subId "precosmart" (ou usa offerLink nativo da própria API)
-  const shortUrl = (await generateShortLink(picked.productLink, ['precosmart'], options)) || picked.offerLink;
+  const shortUrl = (await generateShortLink(picked.productLink, ['precosmart'], { ...options, skipExpand: true })) || picked.offerLink;
   if (!shortUrl) return null;
 
   const text = buildLiveShopeeOfferCopy(picked, shortUrl);
@@ -410,6 +609,7 @@ async function getNextLiveExtraCommissionDeal(options = {}) {
     sales: picked.sales,
     commissionPct: Math.round(picked.commissionRate * 100),
     extraCommissionPct: Math.round(picked.sellerCommissionRate * 100),
+    estCommission: picked.estCommission,
     url: shortUrl,
     rawUrl: picked.productLink,
     imageUrl: picked.imageUrl,
@@ -502,16 +702,48 @@ async function fetchConversionReport(options = {}) {
   };
 }
 
+/**
+ * Formata o resumo de comissões da Shopee para resposta rápida no WhatsApp (/comissoes).
+ */
+function formatShopeeCommissionSummaryText(report) {
+  const totalAtivo = Number(((report.completedCommission || 0) + (report.pendingCommission || 0)).toFixed(2));
+  let msg = `📊 *RELATÓRIO SHOPEE AFILIADOS (${report.periodDays} dias)*\n\n`;
+  msg += `✅ *Concluídas:* ${brl(report.completedCommission)}\n`;
+  msg += `⏳ *Pendentes:* ${brl(report.pendingCommission)}\n`;
+  msg += `💰 *Total previsto:* *${brl(totalAtivo)}*\n`;
+  if (report.cancelledCount > 0) {
+    msg += `❌ *Canceladas:* ${report.cancelledCount}\n`;
+  }
+
+  const activeOrders = (report.orders || []).filter((o) => String(o.status).toUpperCase() !== 'CANCELLED').slice(0, 5);
+  if (activeOrders.length > 0) {
+    msg += `\n🧾 *Últimos pedidos ativos:*\n`;
+    for (const o of activeOrders) {
+      const firstItem = o.items?.[0];
+      const itemLabel = firstItem ? firstItem.name.slice(0, 48) : o.orderId;
+      const emoji = String(o.status).toUpperCase() === 'COMPLETED' ? '✅' : '⏳';
+      msg += `${emoji} ${itemLabel} — *${brl(o.totalCommission)}*\n`;
+    }
+  }
+  return msg.trim();
+}
+
 module.exports = {
   SHOPEE_GRAPHQL_ENDPOINT,
   isShopeeApiConfigured,
   buildAuthHeader,
+  extractShopeeIds,
+  isShopeeShortUrl,
+  expandShopeeShortUrl,
   normalizeShopeeOriginUrl,
   graphqlRequest,
   generateShortLink,
+  lookupShopeeItemByUrl,
   fetchExtraCommissionOffers,
+  fetchTopCommissionShops,
   getNextLiveExtraCommissionDeal,
   fetchConversionReport,
+  formatShopeeCommissionSummaryText,
   normalizeOfferNode,
   buildLiveShopeeOfferCopy
 };
