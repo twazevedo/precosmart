@@ -56,19 +56,27 @@ async def main():
     with open(scenes_json, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
-    voice = cfg.get("voice", "pt-BR-AntonioNeural")
-    rate = cfg.get("rate", "+12%")
-    pitch = cfg.get("pitch", "+6Hz")
+    default_voice = cfg.get("voice", "pt-BR-AntonioNeural")
+    default_rate = cfg.get("rate", "+12%")
+    default_pitch = cfg.get("pitch", "+6Hz")
     scenes = cfg.get("scenes", [])
 
-    results = []
-    for sc in scenes:
-        res = await synthesize_scene(sc, out_dir, voice, rate, pitch)
-        results.append(res)
+    results = await asyncio.gather(
+        *(
+            synthesize_scene(
+                sc,
+                out_dir,
+                sc.get("voice", default_voice),
+                sc.get("rate", default_rate),
+                sc.get("pitch", default_pitch),
+            )
+            for sc in scenes
+        )
+    )
 
     manifest_path = os.path.join(out_dir, "tts_manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump({"voice": voice, "scenes": results}, f, ensure_ascii=False, indent=2)
+        json.dump({"voice": default_voice, "scenes": list(results)}, f, ensure_ascii=False, indent=2)
 
     print(json.dumps({"ok": True, "manifest": manifest_path, "count": len(results)}))
 
