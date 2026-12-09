@@ -293,16 +293,23 @@ async function fetchStorePromos(store, limitPerStore) {
     const productsObj = j.props?.pageProps?.products;
     const items = Array.isArray(productsObj) ? productsObj : (productsObj?.results || []);
 
-    let count = 0;
-    for (const p of items) {
-      if (count >= limitPerStore) break;
-      if (p.status === 'closed' || p.status === 'paused') continue;
-      const formatted = await formatSinglePromo(p, store.name);
-      if (formatted) {
-        results.push(formatted);
-        count++;
+    const activeItems = items.filter((p) => p && p.status !== 'closed' && p.status !== 'paused');
+    const candidates = activeItems.slice(0, Math.min(activeItems.length, Math.max(limitPerStore * 2, limitPerStore + 4)));
+    const concurrency = Math.min(5, candidates.length);
+    let idx = 0;
+
+    async function worker() {
+      while (idx < candidates.length && results.length < limitPerStore) {
+        const p = candidates[idx++];
+        try {
+          const formatted = await formatSinglePromo(p, store.name);
+          if (formatted && results.length < limitPerStore) {
+            results.push(formatted);
+          }
+        } catch (_) {}
       }
     }
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
   } catch (e) {
     console.warn(`[Pechinchou] Falha ao coletar loja ${store.name}:`, e.message);
   }
