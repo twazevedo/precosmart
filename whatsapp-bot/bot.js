@@ -52,7 +52,11 @@ const {
   getMlAuthorizeUrl,
   exchangeMlOAuthCode,
   getMlApiStatus,
-  lookupMlItemByUrl
+  invalidateMlCacheByResource,
+  checkMlApprovalAndActivate,
+  lookupMlItemByUrl,
+  huntAggressiveMlDeals,
+  searchMlProductDeals
 } = require('./mlApi');
 const { shortenLinksInText } = require('./linkShortener');
 const {
@@ -1844,12 +1848,65 @@ app.post('/api/ml/notifications', (req, res) => {
   }
   const topic = String(payload.topic || 'unknown').slice(0, 60);
   const resource = String(payload.resource || '').slice(0, 120);
+  if (resource) invalidateMlCacheByResource(resource);
   logEntry('ML_WEBHOOK', `🔔 Notificação Mercado Livre recebida | tópico: ${topic}${resource ? ` | recurso: ${resource}` : ''}`);
   return res.status(200).json({ ok: true, received: true });
 });
 
 app.get('/api/ml/status', requireApiAuth, (req, res) => {
   res.json({ ok: true, ...getMlApiStatus() });
+});
+
+app.get('/api/ml/search', requireApiAuth, async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.status(400).json({ error: 'Informe ?q=<produto> para buscar no Mercado Livre.' });
+  try {
+    const limit = Math.min(12, Math.max(1, parseInt(req.query.limit, 10) || 5));
+    const minDiscount = Math.max(0, parseInt(req.query.minDiscount, 10) || 5);
+    const result = await searchMlProductDeals(q, { limit, minDiscount });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ml/send-flash', requireApiAuth, async (req, res) => {
+  if (!isConnected || getTargetJids().length === 0) {
+    return res.status(503).json({ error: 'Bot não conectado ou grupo não encontrado' });
+  }
+  try {
+    let picked = null;
+    if (isMlApiConfigured()) {
+      const aggressive = await huntAggressiveMlDeals({ limit: 5, minDiscount: 25, forceRefresh: true });
+      picked = aggressive[0] || null;
+    }
+    if (!picked) {
+      const liveDeals = await fetchLiveMlDeals({ limit: 8, forceRefresh: true });
+      picked = liveDeals.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0))[0] || null;
+    }
+    if (!picked) {
+      return res.status(404).json({ error: 'Nenhuma oferta relâmpago Mercado Livre disponível agora.' });
+    }
+    const enq = dispatchQueue.enqueue({
+      type: picked.imageUrl ? 'image' : 'text',
+      imageUrl: picked.imageUrl || null,
+      text: picked.formattedText || picked.text,
+      title: picked.title,
+      store: picked.store || 'Mercado Livre Oficial',
+      url: picked.affiliateUrl || picked.url,
+      canonicalIds: picked.canonicalId ? [picked.canonicalId] : [],
+      keyword: picked.title,
+      source: 'ML_FLASH_HUNTER',
+      force: true
+    }, { priority: true, bypassLimit: true });
+    if (!enq.accepted) {
+      return res.status(409).json({ ok: false, error: `Oferta não enfileirada (${enq.reason}).` });
+    }
+    logEntry('ML_FLASH', `⚡ Oferta Relâmpago ML enfileirada: ${picked.title} (-${picked.discPct || picked.discountPercent || 0}% OFF)`);
+    res.json({ ok: true, queued: true, deal: { title: picked.title, priceCurrent: picked.priceCurrent, discPct: picked.discPct || picked.discountPercent || 0, url: picked.affiliateUrl || picked.url, source: picked.source || 'ml_live' } });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
 });
 
 app.get('/api/ml/oauth-url', requireApiAuth, (req, res) => {
@@ -2426,6 +2483,50 @@ function setupCronJobs() {
     }
   });
 
+  // Sondagem automática de aprovação da API do Mercado Livre (a cada 30 min — ativa sozinho ao sair de "Em revisão"!)
+  addCron('*/30 * * * *', async () => {
+    if (!isMlApiConfigured()) return;
+    try {
+      const check = await checkMlApprovalAndActivate();
+      if (check.newlyApproved) {
+        logEntry('ML_API', '🎉 App PreçoSmart APROVADO em Produção no Mercado Livre! Radar oficial, /buscarml e /mlflash ativados automaticamente!');
+        notifyAdmin(
+          'ML_APPROVED',
+          `🎉 *API DO MERCADO LIVRE APROVADA EM PRODUÇÃO!*\n\n` +
+          `✅ Token automático *Client Credentials* já está ATIVO!\n` +
+          `✅ Radar oficial de descontos, \`/buscarml\` e \`/mlflash\` já estão rodando!\n\n` +
+          (check.authorizeUrl ? `🔐 Opcional (conectar conta OAuth PKCE): ${check.authorizeUrl}` : '')
+        ).catch(() => {});
+      }
+    } catch (_) {}
+  });
+
+  // Caçador Relâmpago Mercado Livre (11h15, 15h15 e 19h15 — horários de pico de vendas no Brasil!)
+  addCron(crons.mlFlashHunter || '15 11,15,19 * * *', async () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours() || !isMlApiConfigured()) return;
+    try {
+      const aggressive = await huntAggressiveMlDeals({ limit: 5, minDiscount: 25, forceRefresh: true });
+      const top = aggressive[0];
+      if (!top) return;
+      const enq = dispatchQueue.enqueue({
+        type: top.imageUrl ? 'image' : 'text',
+        imageUrl: top.imageUrl || null,
+        text: top.formattedText,
+        title: top.title,
+        store: top.store || 'Mercado Livre FULL',
+        url: top.affiliateUrl,
+        canonicalIds: top.canonicalId ? [top.canonicalId] : [],
+        keyword: top.title,
+        source: 'CRON_ML_FLASH'
+      });
+      if (enq.accepted) {
+        logEntry('ML_FLASH', `⚡ Caçador ML Relâmpago enfileirou: ${top.title} (-${top.discPct}% OFF)`);
+      }
+    } catch (err) {
+      logEntry('WARN', `Caçador ML Relâmpago indisponível: ${err.message}`);
+    }
+  });
+
   // Segunda-feira 04:30 — Sync Semanal do Feed AWIN + Hot-Reload seguro via reloadCatalog()
   addCron(crons.weeklyAwinFeedSync || '30 4 * * 1', async () => {
     if (!process.env.AWIN_FEED_API_KEY) {
@@ -2559,7 +2660,10 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `🟡 *Mercado Livre:*\n` +
         `• \`/ml\` — Prévia ao vivo ML\n` +
         `• \`/ml postar\` — Dispara oferta ML no Grupo VIP\n` +
-        `• \`/ml <link>\` — Converte meli.la/social/MLB + copy pronta\n\n` +
+        `• \`/ml <link>\` — Converte meli.la/social/MLB + copy pronta\n` +
+        `• \`/buscarml <produto>\` — Busca melhores descontos ML (ou \`/buscarml postar <produto>\`)\n` +
+        `• \`/mlflash\` — Caçador Relâmpago ML (≥25% OFF + FULL)\n` +
+        `• \`/mlstatus\` — Status da API ML, PKCE, Webhook e link OAuth\n\n` +
         `📦 *Amazon Prime (Acelerar 10 vendas):*\n` +
         `• \`/amazon\` — Prévia Amazon Prime barato\n` +
         `• \`/amazon postar\` — Dispara oferta Amazon no Grupo VIP\n` +
@@ -2710,16 +2814,133 @@ async function handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text) {
   };
 
   const trimmed = text.trim();
-  const isMl = /^\/ml(?:\s|$)/i.test(trimmed);
+  const isMl = /^\/(?:ml|buscarml|mlflash|mlstatus)(?:\s|$)/i.test(trimmed);
 
   try {
     if (isMl) {
+      // /mlstatus ou /ml status
+      if (/^\/(?:mlstatus|ml\s+status)$/i.test(trimmed)) {
+        const st = getMlApiStatus();
+        const authUrl = st.configured ? getMlAuthorizeUrl() : null;
+        await reply(
+          `🟡 *STATUS API MERCADO LIVRE (PREÇOSMART)*\n\n` +
+          `• Credenciais \`.env\`: *${st.configured ? 'Configuradas ✅' : 'Pendentes ⚠️'}*\n` +
+          `• Modo atual: *${st.mode === 'user_oauth_active' ? 'OAuth 2.0 Ativo ✅' : st.mode === 'client_credentials_active' ? 'Produção Ativa (Client Credentials) ✅' : 'Aguardando aprovação DevCenter ⏳ (Tag azs5603820 ativa)'}*\n` +
+          `• Segurança PKCE S256: *${st.pkceEnabled ? 'Ativo ✅' : 'Desativado'}*\n` +
+          `• Webhook Notificações: \`${st.notificationsUrl}\`\n` +
+          (authUrl ? `\n🔐 *Link OAuth 1-clique (após aprovação):*\n${authUrl}` : '')
+        );
+        return;
+      }
+
+      // /mlflash — Caçador Relâmpago Mercado Livre (≥25% OFF + FULL)
+      if (/^\/mlflash(?:\s|$)/i.test(trimmed)) {
+        if (getTargetJids().length === 0) {
+          await reply('⚠️ Nenhum grupo VIP configurado.');
+          return;
+        }
+        let picked = null;
+        if (isMlApiConfigured()) {
+          const aggressive = await huntAggressiveMlDeals({ limit: 5, minDiscount: 25, forceRefresh: true });
+          picked = aggressive[0] || null;
+        }
+        if (!picked) {
+          const liveDeals = await fetchLiveMlDeals({ limit: 8, forceRefresh: true });
+          picked = liveDeals.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0))[0] || null;
+        }
+        if (!picked) {
+          await reply('⚠️ Nenhuma oferta relâmpago do Mercado Livre disponível agora.');
+          return;
+        }
+        const enq = dispatchQueue.enqueue({
+          type: picked.imageUrl ? 'image' : 'text',
+          imageUrl: picked.imageUrl || null,
+          text: picked.formattedText || picked.text,
+          title: picked.title,
+          store: picked.store || 'Mercado Livre FULL',
+          url: picked.affiliateUrl || picked.url,
+          canonicalIds: picked.canonicalId ? [picked.canonicalId] : [],
+          keyword: picked.title,
+          source: 'ADMIN_CMD_MLFLASH',
+          force: true
+        }, { priority: true, bypassLimit: true });
+        if (!enq.accepted) {
+          await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+          return;
+        }
+        await reply(
+          `⚡ *OFERTA RELÂMPAGO ML ENFILEIRADA NO GRUPO VIP!*\n\n` +
+          `🛒 *${picked.title}*\n` +
+          `💥 Preço: *R$ ${picked.priceCurrent || '–'}*${(picked.discPct || picked.discountPercent) ? ` *(-${picked.discPct || picked.discountPercent}% OFF)*` : ''}\n` +
+          `🔗 ${picked.affiliateUrl || picked.url}`
+        );
+        logEntry('ADMIN_CMD', `Comando /mlflash enfileirou: ${picked.title}`);
+        return;
+      }
+
+      // /buscarml <produto> ou /buscarml postar <produto>
+      if (/^\/buscarml(?:\s|$)/i.test(trimmed)) {
+        const rest = trimmed.replace(/^\/buscarml\s*/i, '').trim();
+        const shouldPost = /^(?:postar|lan[cç]ar|disparar)\s+/i.test(rest);
+        const query = rest.replace(/^(?:postar|lan[cç]ar|disparar)\s+/i, '').trim();
+        if (!query) {
+          await reply(
+            `🔎 *USO DO COMANDO \`/buscarml\`:*\n\n` +
+            `• \`/buscarml monitor 144hz\` — Lista os 3 melhores descontos reais no ML\n` +
+            `• \`/buscarml postar air fryer\` — Já dispara o melhor achado no Grupo VIP com foto HD!`
+          );
+          return;
+        }
+        const res = await searchMlProductDeals(query, { limit: 4, minDiscount: 5 });
+        if (!res.deals || res.deals.length === 0) {
+          await reply(
+            `🔎 *Busca Mercado Livre: "${query}"*\n\n` +
+            (res.mode === 'awaiting_approval'
+              ? `⏳ _O app PreçoSmart ainda está em aprovação no DevCenter (até 3 dias úteis). Assim que aprovar, este comando puxará ofertas com foto e preço automaticamente!_\n\n`
+              : `⚠️ Nenhum desconto imediato encontrado para "${query}".\n\n`) +
+            `🔗 *Link oficial de busca já com sua tag \`azs5603820\` (pronto pra enviar):*\n${res.searchAffiliateUrl}`
+          );
+          return;
+        }
+        if (shouldPost) {
+          const top = res.deals[0];
+          const enq = dispatchQueue.enqueue({
+            type: top.imageUrl ? 'image' : 'text',
+            imageUrl: top.imageUrl || null,
+            text: top.formattedText,
+            title: top.title,
+            store: top.store || 'Mercado Livre Oficial',
+            url: top.affiliateUrl,
+            canonicalIds: top.canonicalId ? [top.canonicalId] : [],
+            keyword: top.title,
+            source: 'ADMIN_CMD_BUSCARML',
+            force: true
+          }, { priority: true, bypassLimit: true });
+          if (!enq.accepted) {
+            await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+            return;
+          }
+          await reply(`🚀 *Melhor achado de "${query}" enfileirado no Grupo VIP!*\n\n🛒 *${top.title}*\n💥 *R$ ${top.priceCurrent}*${top.discPct ? ` (-${top.discPct}% OFF)` : ''}\n🔗 ${top.affiliateUrl}`);
+          logEntry('ADMIN_CMD', `Comando /buscarml postar "${query}" -> ${top.title}`);
+          return;
+        }
+        const summary = res.deals.slice(0, 3).map((d, i) =>
+          `*${i + 1}. ${d.title}*\n💥 *R$ ${d.priceCurrent}*${d.discPct ? ` (-${d.discPct}% OFF)` : ''}${d.isFull ? ' • ⚡ FULL' : ''}\n🔗 ${d.affiliateUrl}`
+        ).join('\n\n');
+        await reply(`🔎 *TOP ACHADOS MERCADO LIVRE — "${query.toUpperCase()}"*\n_Envie \`/buscarml postar ${query}\` para disparar o #1 no Grupo VIP!_\n\n${summary}`);
+        return;
+      }
+
       if (/^\/ml\s+(?:ajuda|help|\?)$/i.test(trimmed)) {
         await reply(
           `🟡 *COMANDOS ADMIN — MERCADO LIVRE*\n\n` +
           `• \`/ml\` — Prévia de oferta ao vivo do Mercado Livre\n` +
           `• \`/ml postar\` — Dispara oferta ML direto no Grupo VIP\n` +
-          `• \`/ml <link>\` — Expande meli.la/social, injeta sua tag \`azs5603820\` e monta copy pronta`
+          `• \`/ml <link>\` — Expande meli.la/social, injeta sua tag \`azs5603820\` e monta copy pronta\n` +
+          `• \`/buscarml <produto>\` — Busca ofertas reais por palavra-chave\n` +
+          `• \`/buscarml postar <produto>\` — Busca e já posta o #1 no Grupo VIP\n` +
+          `• \`/mlflash\` — Caçador Relâmpago (≥25% OFF + FULL)\n` +
+          `• \`/mlstatus\` — Status da API ML, PKCE, Webhook e OAuth`
         );
         return;
       }
@@ -2951,7 +3172,7 @@ async function handleIncomingMessage(sock, msg) {
       await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
       return;
     }
-    if (/^\/(?:ml|amazon)(?:\s|$)/i.test(text)) {
+    if (/^\/(?:ml|buscarml|mlflash|mlstatus|amazon)(?:\s|$)/i.test(text)) {
       await handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text);
       return;
     }

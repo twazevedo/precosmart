@@ -379,9 +379,9 @@ async function fetchLiveMlDeals({ limit = 12, forceRefresh = false } = {}) {
 
   let apiDeals = [];
   try {
-    const { isMlApiConfigured, searchMlDealsByApi } = require('./mlApi');
+    const { isMlApiConfigured, huntAggressiveMlDeals } = require('./mlApi');
     if (isMlApiConfigured()) {
-      apiDeals = await searchMlDealsByApi({ limit: Math.min(limit, 8), forceRefresh });
+      apiDeals = await huntAggressiveMlDeals({ limit: Math.min(limit, 8), minDiscount: 20, forceRefresh });
     }
   } catch (_) {}
 

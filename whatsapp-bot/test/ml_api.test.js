@@ -19,11 +19,16 @@ const {
   getMlClientCredentialsToken,
   getValidMlAccessToken,
   getMlApiStatus,
+  invalidateMlCacheByResource,
+  checkMlApprovalAndActivate,
+  scoreMlDeal,
   extractMlbId,
   buildMlAffiliateUrl,
   parseMlProductHtml,
   lookupMlItemByUrl,
-  searchMlDealsByApi
+  searchMlDealsByApi,
+  huntAggressiveMlDeals,
+  searchMlProductDeals
 } = require('../mlApi');
 const { validateOfferBeforeDispatch } = require('../offerValidator');
 const { loadSchedulesConfig } = require('../configLoader');
@@ -241,4 +246,74 @@ test('8. searchMlDealsByApi: filtra ofertas reais >=15% OFF, converte imagem HD,
   assert.ok(deals[0].affiliateUrl.includes('matt_tool=12773754'));
   const gate = validateOfferBeforeDispatch({ title: deals[0].title, text: deals[0].formattedText, url: deals[0].affiliateUrl });
   assert.equal(gate.valid, true, `Oferta API ML deve passar Quality Gate (${gate.reason})`);
+});
+
+test('9. scoreMlDeal & huntAggressiveMlDeals: prioriza FULL + >=30% OFF + ticket rápido e rotaciona seeds', async () => {
+  const highConv = scoreMlDeal({ discPct: 35, salePrice: 149.9, isFull: true, freeShipping: true, interestFree: true });
+  const lowConv = scoreMlDeal({ discPct: 15, salePrice: 1200, isFull: false, freeShipping: false, interestFree: false });
+  assert.ok(highConv > lowConv + 40);
+
+  const calledUrls = [];
+  const deals = await huntAggressiveMlDeals({
+    accessToken: 'APP_USR-HUNT',
+    minDiscount: 25,
+    seedBatchSize: 2,
+    limit: 3,
+    httpClient: {
+      async get(url) {
+        calledUrls.push(url);
+        return {
+          status: 200,
+          data: {
+            results: [
+              {
+                id: 'MLB53302833',
+                title: 'Suporte Duplo Pistao a Gas 2 Monitores VESA',
+                price: 109.0,
+                original_price: 199.9,
+                permalink: 'https://www.mercadolivre.com.br/p/MLB53302833',
+                thumbnail: 'http://http2.mlstatic.com/D_888-I.jpg',
+                shipping: { free_shipping: true, logistic_type: 'fulfillment' },
+                installments: { quantity: 6, rate: 0 }
+              }
+            ]
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(calledUrls.length, 2);
+  assert.equal(deals.length, 1);
+  assert.equal(deals[0].isFull, true);
+  assert.equal(deals[0].discPct, 45);
+  assert.ok(deals[0].formattedText.includes('Entrega FULL'));
+  assert.equal(invalidateMlCacheByResource('/items/MLB53302833'), true);
+});
+
+test('10. searchMlProductDeals & checkMlApprovalAndActivate: fallback afiliado enquanto em revisão e auto-ativação ao aprovar', async () => {
+  // 1) Modo aguardando aprovação no DevCenter: devolve link afiliado de busca oficial
+  const pending = await searchMlProductDeals('Monitor 144Hz IPS', {
+    env: { ML_APP_ID: '2455496430494621', ML_SECRET_KEY: 'TEST_SEC', ML_USE_PKCE: 'true' },
+    tokenPath: path.join(os.tmpdir(), 'nonexistent_ml_pending.json'),
+    httpClient: {
+      async post() { return { status: 400, data: { error: 'bad_request' } }; }
+    }
+  });
+  assert.equal(pending.ok, true);
+  assert.equal(pending.mode, 'awaiting_approval');
+  assert.ok(pending.searchAffiliateUrl.includes('lista.mercadolivre.com.br/monitor-144hz-ips'));
+  assert.ok(pending.searchAffiliateUrl.includes('matt_word=azs5603820'));
+  assert.ok(pending.searchAffiliateUrl.includes('matt_tool=12773754'));
+
+  // 2) Auto-detector de aprovação quando o DevCenter liberar (HTTP 200)
+  const approved = await checkMlApprovalAndActivate({
+    env: { ML_APP_ID: '2455496430494621', ML_SECRET_KEY: 'TEST_SEC', ML_USE_PKCE: 'true' },
+    httpClient: {
+      async post() { return { status: 200, data: { access_token: 'APP_USR-LIVE-OK', expires_in: 21600 } }; }
+    }
+  });
+  assert.equal(approved.active, true);
+  assert.equal(approved.newlyApproved, true);
+  assert.ok(approved.authorizeUrl.includes('code_challenge_method=S256'));
 });

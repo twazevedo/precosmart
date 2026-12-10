@@ -348,13 +348,19 @@
       </div>
 
       <div style="background: var(--surface); padding: 16px; border-radius: 10px; border: 1px solid var(--border);">
-        <strong style="color:#fff; display:block; margin-bottom:10px;">🚀 Radar Ao Vivo — Giro Rápido (ML &amp; Amazon)</strong>
+        <strong style="color:#fff; display:block; margin-bottom:10px;">🚀 Radar Ao Vivo &amp; Busca ML (Vendas Rápidas)</strong>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="ml-search-input" class="input-dark" type="text" placeholder="Buscar no ML (ex: monitor 144hz, air fryer, ssd)">
+          <button class="btn btn-ml btn-sm" id="btn-ml-search" onclick="searchMlProducts()" style="white-space:nowrap;">🔎 Buscar</button>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-          <button class="btn btn-ml btn-sm" id="btn-ml-radar" onclick="loadStoreRadar('ml')">🟡 Buscar Mercado Livre</button>
-          <button class="btn btn-amazon btn-sm" id="btn-amz-radar" onclick="loadStoreRadar('amazon')">📦 Buscar Amazon (&lt; R$ 120)</button>
+          <button class="btn btn-ml btn-sm" id="btn-ml-radar" onclick="loadStoreRadar('ml')">🟡 Radar ML</button>
+          <button class="btn btn-green btn-sm" id="btn-ml-flash" onclick="triggerMlFlash()">⚡ Relâmpago ML</button>
+          <button class="btn btn-amazon btn-sm" id="btn-amz-radar" onclick="loadStoreRadar('amazon')">📦 Amazon (&lt; R$ 120)</button>
+          <button class="btn btn-sm" style="background:rgba(250,204,21,.15); color:#facc15; border:1px solid rgba(250,204,21,.35);" onclick="openMlOauthPkce()">🔐 OAuth PKCE</button>
         </div>
         <div style="font-size:0.8rem; color:var(--muted);">
-          Prioriza Amazon Prime barato para acelerar as <strong>3 → 10 vendas/30d</strong> da Creators API e ofertas quentes do Mercado Livre.
+          Caçador Relâmpago automático às <strong>11h15, 15h15 e 19h15</strong> (≥25% OFF + FULL) + sondagem automática de aprovação a cada 30 min.
         </div>
       </div>
     </div>
@@ -467,7 +473,7 @@
       const mlBadge = $('ml-pro-badge');
       if (mlBadge) {
         mlBadge.textContent = d.mlApiEnabled
-          ? '🟢 DevCenter OAuth Ativo'
+          ? '🟢 ML API + PKCE S256 Configurados'
           : '🟡 Tag azs5603820 Ativa (DevCenter aguardando)';
       }
       $('info-alerts').textContent    = d.activeAlerts ?? 0;
@@ -897,6 +903,68 @@
     } catch (_) {
       list.innerHTML = '<span style="color:var(--red)">❌ Erro de rede ao buscar radar.</span>';
     }
+  }
+
+  async function searchMlProducts() {
+    const q = ($('ml-search-input').value || '').trim();
+    if (!q) return toast('Digite um produto para buscar no Mercado Livre!', '#f59e0b');
+    const list = $('store-radar-list');
+    list.innerHTML = `<span style="color:var(--muted)">Buscando "${escapeHtml(q)}" no Mercado Livre...</span>`;
+    try {
+      const r = await fetch(`/api/ml/search?q=${encodeURIComponent(q)}&limit=6`, { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        handleAuthError(d);
+        list.innerHTML = `<span style="color:var(--red)">❌ ${escapeHtml(d.error || 'Erro ao buscar')}</span>`;
+        return;
+      }
+      lastStoreRadarDeals = d.deals || [];
+      if (!lastStoreRadarDeals.length) {
+        const msg = d.mode === 'awaiting_approval'
+          ? '⏳ App PreçoSmart aguardando aprovação no DevCenter (ativa sozinho em Produção).'
+          : 'Nenhum desconto encontrado para este termo agora.';
+        list.innerHTML = `<div style="padding:10px; background:var(--surface); border-radius:8px; border:1px solid var(--border);">${msg}<br><a href="${escapeHtml(d.searchAffiliateUrl || '#')}" target="_blank" rel="noopener" style="color:#facc15;">🔗 Abrir busca afiliada oficial (tag azs5603820)</a></div>`;
+        return;
+      }
+      list.innerHTML = lastStoreRadarDeals.map((it, idx) => `
+        <div class="shopee-deal-row">
+          ${it.imageUrl ? `<img src="${escapeHtml(it.imageUrl)}" alt="">` : ''}
+          <div style="flex:1; min-width:0;">
+            <div style="color:#fff; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(it.title)}</div>
+            <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+              💥 <strong style="color:#fff">R$ ${escapeHtml(it.priceCurrent || '–')}</strong>${it.discountPercent ? ` (-${it.discountPercent}% OFF)` : ''}
+              • 🏪 ${escapeHtml(it.store)}
+            </div>
+          </div>
+          <button class="btn btn-green btn-sm" onclick="postStoreRadarDeal(${idx})">🚀 Postar</button>
+        </div>`).join('');
+    } catch (_) {
+      list.innerHTML = '<span style="color:var(--red)">❌ Erro de rede na busca ML.</span>';
+    }
+  }
+
+  async function triggerMlFlash() {
+    try {
+      const r = await fetch('/api/ml/send-flash', { method: 'POST', headers: authHeaders() });
+      const d = await r.json();
+      if (d.ok) toast(`⚡ Relâmpago ML enfileirado: ${d.deal?.title || 'Oferta'}!`, '#10b981');
+      else { toast(`⚠️ ${d.error || 'Sem oferta relâmpago'}`, '#f59e0b'); handleAuthError(d); }
+      fetchStatus(); fetchLogs();
+    } catch (_) { toast('❌ Erro ao disparar Relâmpago ML', '#ef4444'); }
+  }
+
+  async function openMlOauthPkce() {
+    try {
+      const r = await fetch('/api/ml/oauth-url', { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok || !d.authorizeUrl) {
+        toast('⚠️ Credenciais ML não configuradas no servidor.', '#f59e0b');
+        handleAuthError(d);
+        return;
+      }
+      window.open(d.authorizeUrl, '_blank', 'noopener');
+      toast('🔐 Tela de autorização OAuth PKCE S256 aberta!', '#10b981');
+    } catch (_) { toast('❌ Erro ao abrir OAuth ML', '#ef4444'); }
   }
 
   async function postStoreRadarDeal(idx) {

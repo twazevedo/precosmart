@@ -54,8 +54,18 @@ const ML_API_SEARCH_SEEDS = [
   'teclado mecanico',
   'suporte monitor pistao',
   'carregador turbo usb c',
-  'mouse gamer sem fio'
+  'mouse gamer sem fio',
+  'creatina monohidratada',
+  'caixa de som bluetooth',
+  'aspirador robo',
+  'cadeira ergonomica',
+  'webcam full hd',
+  'power bank',
+  'cafeteira eletrica'
 ];
+
+let mlSeedCursor = 0;
+let mlApprovedAnnounced = false;
 
 const brl = (v) =>
   (!v || Number.isNaN(Number(v)))
@@ -456,16 +466,71 @@ function buildMlOfferCopy(item) {
     priceBlock = `🔥 *Preço promocional ativo agora no Mercado Livre!*\n`;
   }
 
+  const logisticsLine = item.isFull
+    ? '🏪 Mercado Livre Oficial • ⚡ *Entrega FULL* + 🚚 _Frete Grátis_'
+    : (item.freeShipping
+      ? '🏪 Mercado Livre Oficial • 🚚 _Frete Grátis + Compra Garantida_'
+      : '🏪 Mercado Livre Oficial • ⚡ _Entrega Rápida + Compra Garantida_');
+
   return `${header}
 
 🛒 *${title}*
 
-${priceBlock}🏪 Mercado Livre Oficial • ⚡ _Entrega Full + Compra Garantida_
+${priceBlock}${logisticsLine}
 
 👇 *PEGUE NO MERCADO LIVRE ANTES QUE ACABE:*
 🔗 ${item.affiliateUrl}
 
 ⏳ _Poucas unidades nesse valor — pode subir a qualquer minuto!_`;
+}
+
+/**
+ * Pontua o potencial real de conversão de uma oferta do Mercado Livre em grupos de WhatsApp.
+ */
+function scoreMlDeal(item) {
+  const disc = Number(item.discPct || item.discountPercent) || 0;
+  const price = Number(item.salePrice) || 0;
+  let score = disc * 1.4;
+  if (disc >= 30) score += 15;
+  if (item.isFull) score += 18;
+  if (item.freeShipping) score += 8;
+  if (price >= 30 && price <= 350) score += 14;
+  else if (price > 350 && price <= 700) score += 6;
+  if (item.interestFree) score += 6;
+  return Math.round(score);
+}
+
+/**
+ * Invalida entradas de cache quando o Webhook /api/ml/notifications reporta atualização de preço/item.
+ */
+function invalidateMlCacheByResource(resource) {
+  const id = extractMlbId(resource || '');
+  if (!id) return false;
+  dealsApiCache.clear();
+  return true;
+}
+
+/**
+ * Sondagem segura de aprovação no DevCenter: detecta automaticamente quando o app muda de
+ * "Em revisão" para "Produção" (client_credentials passa a responder 200 OK).
+ */
+async function checkMlApprovalAndActivate(opts = {}) {
+  const env = opts.env || process.env;
+  if (!isMlApiConfigured(env)) return { active: false, newlyApproved: false, reason: 'not_configured' };
+
+  const wasActive = Boolean(mlApprovedAnnounced || (clientCredState.accessToken && Date.now() < clientCredState.expiresAt));
+  const token = await getMlClientCredentialsToken({ ...opts, forceRefresh: true });
+  if (!token) {
+    return { active: false, newlyApproved: false, status: clientCredState.lastStatus || 'pending_review' };
+  }
+
+  const newlyApproved = !wasActive;
+  if (!opts.httpClient) mlApprovedAnnounced = true;
+  return {
+    active: true,
+    newlyApproved,
+    authorizeUrl: getMlAuthorizeUrl(env)
+  };
 }
 
 /**
@@ -696,10 +761,13 @@ async function searchMlDealsByApi(opts = {}) {
         if (!title || title.length < 6) continue;
 
         const imageUrl = upgradeMlThumbToHd(r.thumbnail || '');
+        const isFull = String(r.shipping?.logistic_type || '').toLowerCase() === 'fulfillment';
+        const freeShipping = Boolean(r.shipping?.free_shipping);
+        const interestFree = Boolean(r.installments && Number(r.installments.rate) === 0 && Number(r.installments.quantity) >= 2);
         const item = {
           id,
           canonicalId: `ml_${id}`,
-          store: 'Mercado Livre',
+          store: isFull ? 'Mercado Livre FULL' : 'Mercado Livre',
           title,
           salePrice,
           origPrice,
@@ -710,17 +778,20 @@ async function searchMlDealsByApi(opts = {}) {
           rawUrl,
           affiliateUrl,
           imageUrl,
-          freeShipping: Boolean(r.shipping?.free_shipping),
+          isFull,
+          freeShipping,
+          interestFree,
           source: 'ml_official_api',
-          formattedText: buildMlOfferCopy({ title, salePrice, origPrice, discPct, affiliateUrl })
+          formattedText: buildMlOfferCopy({ title, salePrice, origPrice, discPct, affiliateUrl, isFull, freeShipping })
         };
+        item.conversionScore = scoreMlDeal(item);
         seen.add(id);
         deals.push(item);
       }
     } catch (_) {}
   }
 
-  deals.sort((a, b) => (b.discPct - a.discPct) || (Number(b.freeShipping) - Number(a.freeShipping)));
+  deals.sort((a, b) => (b.conversionScore - a.conversionScore) || (b.discPct - a.discPct));
   const finalDeals = deals.slice(0, limit);
   if (finalDeals.length > 0 && !opts.httpClient) {
     dealsApiCache.set(cacheKey, finalDeals);
@@ -728,10 +799,134 @@ async function searchMlDealsByApi(opts = {}) {
   return finalDeals;
 }
 
+/**
+ * Caçador rotativo de descontos agressivos (>= 25% OFF + prioridade FULL e ticket rápido).
+ * Rotaciona automaticamente 4 categorias campeãs de conversão por ciclo sem repetir sementes.
+ */
+async function huntAggressiveMlDeals(opts = {}) {
+  const limit = Math.min(15, Math.max(1, Number(opts.limit) || 6));
+  const minDiscount = Math.max(10, Number(opts.minDiscount) || 25);
+  const batchSize = Math.min(6, Math.max(2, Number(opts.seedBatchSize) || 4));
+  let keywords = Array.isArray(opts.keywords) && opts.keywords.length > 0 ? opts.keywords : [];
+
+  if (!keywords.length) {
+    for (let i = 0; i < batchSize; i++) {
+      keywords.push(ML_API_SEARCH_SEEDS[(mlSeedCursor + i) % ML_API_SEARCH_SEEDS.length]);
+    }
+    mlSeedCursor = (mlSeedCursor + batchSize) % ML_API_SEARCH_SEEDS.length;
+  }
+
+  return searchMlDealsByApi({
+    ...opts,
+    keywords,
+    limit,
+    minDiscount
+  });
+}
+
+/**
+ * Busca sob demanda por termo (usada por `/buscarml <produto>` e `GET /api/ml/search?q=...`).
+ * Quando a API oficial está ativa, retorna ofertas reais ordenadas por potencial de conversão.
+ * Enquanto aguarda aprovação no DevCenter, devolve link oficial de busca afiliado para não perder venda.
+ */
+async function searchMlProductDeals(query, opts = {}) {
+  const cleanQuery = cleanText(query || '').slice(0, 80);
+  if (!cleanQuery) return { ok: false, error: 'Informe um produto para buscar.', deals: [] };
+
+  const slug = cleanQuery
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const rawSearchUrl = `https://lista.mercadolivre.com.br/${encodeURIComponent(slug || 'ofertas')}`;
+  const searchAffiliateUrl = await buildMlAffiliateUrl(rawSearchUrl, { env: opts.env, skipExpand: true });
+
+  const limit = Math.min(12, Math.max(1, Number(opts.limit) || 5));
+  const minDiscount = Math.max(0, Number(opts.minDiscount ?? 5));
+  const token = opts.accessToken || (await getValidMlAccessToken(opts));
+
+  if (!token) {
+    return {
+      ok: true,
+      query: cleanQuery,
+      mode: isMlApiConfigured(opts.env) ? 'awaiting_approval' : 'affiliate_tag_only',
+      searchAffiliateUrl,
+      deals: []
+    };
+  }
+
+  // Primeiro tenta ofertas com desconto real; se não houver, aceita resultados relevantes bem avaliados
+  let deals = await searchMlDealsByApi({
+    ...opts,
+    accessToken: token,
+    keywords: [cleanQuery],
+    limit,
+    minDiscount: Math.max(5, minDiscount),
+    minPrice: 15,
+    forceRefresh: true
+  });
+
+  if (deals.length === 0 && minDiscount <= 5) {
+    const httpClient = opts.httpClient || axios;
+    try {
+      const url = `${ML_API_BASE}/sites/MLB/search?q=${encodeURIComponent(cleanQuery)}&condition=new&limit=12`;
+      const res = await httpClient.get(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: opts.timeoutMs || 10000,
+        validateStatus: () => true
+      });
+      if (res.status === 200 && Array.isArray(res.data?.results)) {
+        for (const r of res.data.results) {
+          if (deals.length >= limit) break;
+          const salePrice = Number(r.price) || 0;
+          if (salePrice < 15) continue;
+          const origPrice = Number(r.original_price) > salePrice ? Number(r.original_price) : 0;
+          const discPct = origPrice > salePrice ? Math.round(((origPrice - salePrice) / origPrice) * 100) : 0;
+          const affiliateUrl = await buildMlAffiliateUrl(r.permalink || '', { env: opts.env, skipExpand: true });
+          if (!affiliateUrl) continue;
+          const title = cleanProductTitle(r.title || '');
+          const isFull = String(r.shipping?.logistic_type || '').toLowerCase() === 'fulfillment';
+          const freeShipping = Boolean(r.shipping?.free_shipping);
+          const item = {
+            id: String(r.id || '').toUpperCase(),
+            canonicalId: `ml_${String(r.id || '').toUpperCase()}`,
+            store: isFull ? 'Mercado Livre FULL' : 'Mercado Livre',
+            title,
+            salePrice,
+            origPrice,
+            discPct,
+            priceCurrent: salePrice.toFixed(2).replace('.', ','),
+            priceOld: origPrice ? origPrice.toFixed(2).replace('.', ',') : '',
+            discountPercent: discPct,
+            rawUrl: r.permalink || '',
+            affiliateUrl,
+            imageUrl: upgradeMlThumbToHd(r.thumbnail || ''),
+            isFull,
+            freeShipping,
+            source: 'ml_official_api',
+            formattedText: buildMlOfferCopy({ title, salePrice, origPrice, discPct, affiliateUrl, isFull, freeShipping })
+          };
+          item.conversionScore = scoreMlDeal(item);
+          deals.push(item);
+        }
+      }
+    } catch (_) {}
+  }
+
+  return {
+    ok: true,
+    query: cleanQuery,
+    mode: 'ml_official_api',
+    searchAffiliateUrl,
+    deals
+  };
+}
+
 module.exports = {
   ML_API_BASE,
   ML_AUTH_URL,
   ML_TOKEN_URL,
+  ML_API_SEARCH_SEEDS,
   createPkcePair,
   isMlApiConfigured,
   isMlPkceEnabled,
@@ -742,11 +937,16 @@ module.exports = {
   getMlClientCredentialsToken,
   getValidMlAccessToken,
   getMlApiStatus,
+  invalidateMlCacheByResource,
+  checkMlApprovalAndActivate,
+  scoreMlDeal,
   extractMlbId,
   upgradeMlThumbToHd,
   buildMlAffiliateUrl,
   parseMlProductHtml,
   buildMlOfferCopy,
   lookupMlItemByUrl,
-  searchMlDealsByApi
+  searchMlDealsByApi,
+  huntAggressiveMlDeals,
+  searchMlProductDeals
 };
