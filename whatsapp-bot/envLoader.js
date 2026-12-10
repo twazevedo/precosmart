@@ -71,7 +71,7 @@ if (fs.existsSync(envPath)) {
       const eqIdx = trimmed.indexOf('=');
       const key = trimmed.substring(0, eqIdx).trim();
       const val = trimmed.substring(eqIdx + 1).trim().replace(/^["']|["']$/g, '').replace(/\r$/, '');
-      if (key && !(key in process.env)) {
+      if (key && (!(key in process.env) || process.env[key] === '')) {
         process.env[key] = val;
       }
     }
