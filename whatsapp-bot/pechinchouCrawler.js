@@ -369,17 +369,36 @@ async function fetchLiveAmazonDeals({ limit = 12, maxFastTicket = 120, forceRefr
 
 /**
  * Busca ofertas ao vivo do Mercado Livre (já convertidas com matt_word=azs5603820 & matt_tool=12773754).
+ * Prioriza ofertas oficiais via API OpenPlatform do Mercado Livre quando autenticada e mescla com Pechinchou.
  */
 async function fetchLiveMlDeals({ limit = 12, forceRefresh = false } = {}) {
   const now = Date.now();
   if (!forceRefresh && liveStorePoolCache.ml.items.length > 0 && (now - liveStorePoolCache.ml.fetchedAt) < LIVE_STORE_POOL_TTL_MS) {
     return liveStorePoolCache.ml.items.slice(0, limit);
   }
+
+  let apiDeals = [];
+  try {
+    const { isMlApiConfigured, searchMlDealsByApi } = require('./mlApi');
+    if (isMlApiConfigured()) {
+      apiDeals = await searchMlDealsByApi({ limit: Math.min(limit, 8), forceRefresh });
+    }
+  } catch (_) {}
+
   const raw = await fetchStorePromos({ slug: 'mercado-livre', name: 'Mercado Livre' }, Math.max(limit, 14));
-  if (raw.length > 0) {
-    liveStorePoolCache.ml = { items: raw, fetchedAt: now, cursor: 0 };
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...apiDeals, ...raw]) {
+    const key = String(item.canonicalId || item.id || item.affiliateUrl || '').toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
   }
-  return raw.slice(0, limit);
+
+  if (merged.length > 0) {
+    liveStorePoolCache.ml = { items: merged, fetchedAt: now, cursor: 0 };
+  }
+  return merged.slice(0, limit);
 }
 
 /**

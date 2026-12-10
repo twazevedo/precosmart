@@ -1,22 +1,25 @@
 /**
- * @file mlApi.js — Cliente Oficial Mercado Livre (OAuth 2.0 + Conversor Anti-Vazamento + Raio-X de Produto)
- * @description Funciona em dois modos integrados:
- *   1. Modo Imediato (sem aguardar DevCenter):
+ * @file mlApi.js — Cliente Oficial Mercado Livre (OAuth 2.0 + PKCE S256 + Client Credentials + Radar API)
+ * @description Funciona em dois modos integrados com transição automática:
+ *   1. Modo Imediato / Fallback (funciona 24/7 mesmo enquanto app aguarda aprovação):
  *      - Expande encurtadores meli.la e links /social/ de terceiros (zero vazamento de comissão)
  *      - Injeta sempre a tag oficial PreçoSmart (matt_word=azs5603820 & matt_tool=12773754)
  *      - Extrai título, preço, desconto e foto HD via HTML/JSON-LD/OG do Mercado Livre
  *      - Gera copy direta de alta conversão pronta para o Grupo VIP
- *   2. Modo OpenPlatform OAuth 2.0 (ativa automaticamente ao preencher ML_APP_ID e ML_SECRET_KEY no .env):
- *      - Fluxo OAuth oficial via /api/ml/callback com persistência segura em .ml_tokens.json (gitignorado)
- *      - Renovação automática de access_token via refresh_token
- *      - Consulta oficial GET https://api.mercadolibre.com/items/{MLB_ID}
+ *   2. Modo OpenPlatform OAuth 2.0 Oficial (ML_APP_ID + ML_SECRET_KEY no .env):
+ *      - Suporte completo a PKCE S256 (code_verifier + code_challenge + state CSRF)
+ *      - Fluxo Authorization Code via /api/ml/callback com persistência segura em .ml_tokens.json (gitignorado)
+ *      - Renovação automática de access_token via refresh_token (offline_access)
+ *      - Fluxo automático Client Credentials (ativa sozinho assim que o app entra em Produção!)
+ *      - Consulta oficial GET /items/{MLB_ID}, /products/{MLB_ID} e busca de ofertas GET /sites/MLB/search
  *
- * Segurança: ML_APP_ID, ML_SECRET_KEY e tokens NUNCA são logados ou expostos em respostas HTTP.
+ * Segurança: ML_APP_ID, ML_SECRET_KEY, code_verifier e tokens NUNCA são logados ou expostos em respostas HTTP.
  */
 'use strict';
 
 require('./envLoader');
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
@@ -31,19 +34,67 @@ const ML_TOKEN_URL = 'https://api.mercadolibre.com/oauth/token';
 const TOKEN_STORE_PATH = path.join(__dirname, '.ml_tokens.json');
 
 const lookupCache = new LRUCache({ maxSize: 300, ttlMs: 15 * 60 * 1000 });
+const pkceStore = new LRUCache({ maxSize: 50, ttlMs: 15 * 60 * 1000 });
+const dealsApiCache = new LRUCache({ maxSize: 10, ttlMs: 8 * 60 * 1000 });
+
+let lastPkceState = null;
+let clientCredState = {
+  accessToken: null,
+  expiresAt: 0,
+  failedUntil: 0,
+  lastStatus: null
+};
+
+const ML_API_SEARCH_SEEDS = [
+  'monitor gamer ips',
+  'fone bluetooth tws',
+  'air fryer',
+  'ssd nvme',
+  'smartwatch',
+  'teclado mecanico',
+  'suporte monitor pistao',
+  'carregador turbo usb c',
+  'mouse gamer sem fio'
+];
 
 const brl = (v) =>
   (!v || Number.isNaN(Number(v)))
     ? 'R$ 0,00'
     : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/\u00a0/g, ' ');
 
+function toBase64Url(buf) {
+  return Buffer.from(buf)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
 /**
- * Verifica se as credenciais OAuth do Mercado Livre DevCenter estão configuradas no .env.
+ * Gera par PKCE S256 criptograficamente seguro (RFC 7636).
+ */
+function createPkcePair() {
+  const codeVerifier = toBase64Url(crypto.randomBytes(48));
+  const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+  const state = toBase64Url(crypto.randomBytes(18));
+  return { codeVerifier, codeChallenge, codeChallengeMethod: 'S256', state };
+}
+
+/**
+ * Verifica se as credenciais da OpenPlatform do Mercado Livre estão configuradas no ambiente.
  */
 function isMlApiConfigured(env = process.env) {
   const appId = String(env.ML_APP_ID || '').trim();
   const secret = String(env.ML_SECRET_KEY || env.ML_CLIENT_SECRET || '').trim();
   return appId.length > 0 && secret.length > 0;
+}
+
+/**
+ * Indica se o fluxo OAuth deve exigir PKCE S256 (recomendado pelo DevCenter para segurança 100%).
+ */
+function isMlPkceEnabled(env = process.env) {
+  const raw = String(env.ML_USE_PKCE || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
 }
 
 /**
@@ -54,13 +105,29 @@ function getMlRedirectUri(env = process.env) {
 }
 
 /**
- * Gera a URL oficial de autorização OAuth 2.0 para consentimento único do dono da conta.
+ * Retorna a URL oficial de notificações (Webhook) cadastrada no Mercado Livre DevCenter.
  */
-function getMlAuthorizeUrl(env = process.env) {
+function getMlNotificationsUrl(env = process.env) {
+  return String(env.ML_NOTIFICATIONS_URL || 'https://precosmart-b8pg.onrender.com/api/ml/notifications').trim();
+}
+
+/**
+ * Gera a URL oficial de autorização OAuth 2.0 (com PKCE S256 + state CSRF quando ML_USE_PKCE=true).
+ */
+function getMlAuthorizeUrl(env = process.env, opts = {}) {
   const appId = String(env.ML_APP_ID || '').trim();
   if (!appId) return null;
   const redirect = encodeURIComponent(getMlRedirectUri(env));
-  return `${ML_AUTH_URL}?response_type=code&client_id=${encodeURIComponent(appId)}&redirect_uri=${redirect}`;
+  let url = `${ML_AUTH_URL}?response_type=code&client_id=${encodeURIComponent(appId)}&redirect_uri=${redirect}`;
+
+  const usePkce = opts.usePkce !== undefined ? Boolean(opts.usePkce) : isMlPkceEnabled(env);
+  if (usePkce) {
+    const pair = opts.pkcePair || createPkcePair();
+    pkceStore.set(pair.state, { codeVerifier: pair.codeVerifier, createdAt: Date.now() });
+    lastPkceState = pair.state;
+    url += `&code_challenge=${encodeURIComponent(pair.codeChallenge)}&code_challenge_method=S256&state=${encodeURIComponent(pair.state)}`;
+  }
+  return url;
 }
 
 function loadStoredTokens(tokenPath = TOKEN_STORE_PATH) {
@@ -86,20 +153,44 @@ function saveStoredTokens(tokenData, tokenPath = TOKEN_STORE_PATH) {
 
 /**
  * Troca o authorization code retornado em /api/ml/callback por access_token + refresh_token.
+ * Anexa automaticamente `code_verifier` quando PKCE S256 está ativo.
  */
 async function exchangeMlOAuthCode(code, opts = {}) {
   const env = opts.env || process.env;
   if (!isMlApiConfigured(env)) throw new Error('ML_API_NOT_CONFIGURED');
   const httpClient = opts.httpClient || axios;
 
-  const body = new URLSearchParams({
+  const params = {
     grant_type: 'authorization_code',
     client_id: String(env.ML_APP_ID).trim(),
     client_secret: String(env.ML_SECRET_KEY || env.ML_CLIENT_SECRET).trim(),
     code: String(code || '').trim(),
     redirect_uri: getMlRedirectUri(env)
-  });
+  };
 
+  // Resolve PKCE code_verifier por opts.codeVerifier, por state, ou pelo último fluxo pendente
+  let verifier = opts.codeVerifier ? String(opts.codeVerifier).trim() : '';
+  const stateKey = opts.state ? String(opts.state).trim() : '';
+  if (!verifier && stateKey) {
+    const rec = pkceStore.get(stateKey);
+    if (rec?.codeVerifier) {
+      verifier = rec.codeVerifier;
+      pkceStore.delete(stateKey);
+    }
+  }
+  if (!verifier && isMlPkceEnabled(env) && lastPkceState) {
+    const rec = pkceStore.get(lastPkceState);
+    if (rec?.codeVerifier) {
+      verifier = rec.codeVerifier;
+      pkceStore.delete(lastPkceState);
+      lastPkceState = null;
+    }
+  }
+  if (verifier) {
+    params.code_verifier = verifier;
+  }
+
+  const body = new URLSearchParams(params);
   const res = await httpClient.post(ML_TOKEN_URL, body.toString(), {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
     timeout: opts.timeoutMs || 12000,
@@ -110,45 +201,139 @@ async function exchangeMlOAuthCode(code, opts = {}) {
     throw new Error(`Mercado Livre OAuth HTTP ${res.status}`);
   }
   const saved = saveStoredTokens(res.data, opts.tokenPath || TOKEN_STORE_PATH);
-  return { ok: true, userId: saved.user_id, expiresAt: saved.expires_at };
+  return { ok: true, userId: saved.user_id, expiresAt: saved.expires_at, pkceUsed: Boolean(verifier) };
 }
 
 /**
- * Obtém um access_token válido (renovando automaticamente com refresh_token quando expirado).
+ * Obtém token automático via fluxo OAuth `client_credentials` (com cache e proteção de cooldown
+ * enquanto o app ainda estiver em revisão no DevCenter).
+ */
+async function getMlClientCredentialsToken(opts = {}) {
+  const env = opts.env || process.env;
+  if (!isMlApiConfigured(env)) return null;
+
+  const now = Date.now();
+  const bypassCache = Boolean(opts.forceRefresh || opts.httpClient);
+  if (!bypassCache) {
+    if (clientCredState.accessToken && now < clientCredState.expiresAt) {
+      return clientCredState.accessToken;
+    }
+    if (now < clientCredState.failedUntil) {
+      return null;
+    }
+  }
+
+  try {
+    const httpClient = opts.httpClient || axios;
+    const body = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: String(env.ML_APP_ID).trim(),
+      client_secret: String(env.ML_SECRET_KEY || env.ML_CLIENT_SECRET).trim()
+    });
+    const res = await httpClient.post(ML_TOKEN_URL, body.toString(), {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+      timeout: opts.timeoutMs || 10000,
+      validateStatus: () => true
+    });
+
+    if (res.status >= 200 && res.status < 300 && res.data?.access_token) {
+      const expiresIn = Math.max(60, Number(res.data.expires_in) || 21600);
+      if (!opts.httpClient) {
+        clientCredState = {
+          accessToken: res.data.access_token,
+          expiresAt: now + expiresIn * 1000 - 60000,
+          failedUntil: 0,
+          lastStatus: res.status
+        };
+      }
+      return res.data.access_token;
+    }
+    if (!opts.httpClient) {
+      clientCredState.failedUntil = now + (opts.failureCooldownMs || 5 * 60 * 1000);
+      clientCredState.lastStatus = res.status;
+    }
+  } catch (_) {
+    if (!opts.httpClient) {
+      clientCredState.failedUntil = now + (opts.failureCooldownMs || 5 * 60 * 1000);
+      clientCredState.lastStatus = 'network_error';
+    }
+  }
+  return null;
+}
+
+/**
+ * Obtém um access_token válido:
+ *   1. Token de usuário armazenado em .ml_tokens.json (renovando automaticamente via refresh_token)
+ *   2. Fallback automático via Client Credentials (ativa sozinho assim que o DevCenter aprovar!)
  */
 async function getValidMlAccessToken(opts = {}) {
   const env = opts.env || process.env;
   if (!isMlApiConfigured(env)) return null;
   const tokenPath = opts.tokenPath || TOKEN_STORE_PATH;
   const stored = loadStoredTokens(tokenPath);
-  if (!stored) return null;
 
-  if (stored.access_token && stored.expires_at && Date.now() < stored.expires_at) {
-    return stored.access_token;
-  }
-  if (!stored.refresh_token) return null;
-
-  try {
-    const httpClient = opts.httpClient || axios;
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: String(env.ML_APP_ID).trim(),
-      client_secret: String(env.ML_SECRET_KEY || env.ML_CLIENT_SECRET).trim(),
-      refresh_token: stored.refresh_token
-    });
-    const res = await httpClient.post(ML_TOKEN_URL, body.toString(), {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
-      timeout: opts.timeoutMs || 12000,
-      validateStatus: () => true
-    });
-    if (res.status >= 200 && res.status < 300 && res.data?.access_token) {
-      const updated = saveStoredTokens(res.data, tokenPath);
-      return updated.access_token;
+  if (stored) {
+    if (stored.access_token && stored.expires_at && Date.now() < stored.expires_at) {
+      return stored.access_token;
     }
-  } catch (err) {
-    console.warn(`[ML-API] Falha ao renovar OAuth token: ${err.message}`);
+    if (stored.refresh_token) {
+      try {
+        const httpClient = opts.httpClient || axios;
+        const body = new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: String(env.ML_APP_ID).trim(),
+          client_secret: String(env.ML_SECRET_KEY || env.ML_CLIENT_SECRET).trim(),
+          refresh_token: stored.refresh_token
+        });
+        const res = await httpClient.post(ML_TOKEN_URL, body.toString(), {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+          timeout: opts.timeoutMs || 12000,
+          validateStatus: () => true
+        });
+        if (res.status >= 200 && res.status < 300 && res.data?.access_token) {
+          const updated = saveStoredTokens(res.data, tokenPath);
+          return updated.access_token;
+        }
+      } catch (err) {
+        console.warn(`[ML-API] Falha ao renovar OAuth token: ${err.message}`);
+      }
+    }
+  }
+
+  if (opts.allowClientCredentials !== false) {
+    return getMlClientCredentialsToken(opts);
   }
   return null;
+}
+
+/**
+ * Retorna diagnóstico seguro (ZERO segredos / tokens expostos) do estado da API do Mercado Livre.
+ */
+function getMlApiStatus(opts = {}) {
+  const env = opts.env || process.env;
+  const configured = isMlApiConfigured(env);
+  const stored = loadStoredTokens(opts.tokenPath || TOKEN_STORE_PATH);
+  const now = Date.now();
+  const hasUserToken = Boolean(stored?.access_token);
+  const userTokenValid = Boolean(stored?.access_token && stored?.expires_at && now < stored.expires_at);
+  const hasClientToken = Boolean(clientCredState.accessToken && now < clientCredState.expiresAt);
+
+  let mode = 'affiliate_tag_only';
+  if (userTokenValid) mode = 'user_oauth_active';
+  else if (hasClientToken) mode = 'client_credentials_active';
+  else if (configured) mode = 'configured_awaiting_review_or_oauth';
+
+  return {
+    configured,
+    pkceEnabled: isMlPkceEnabled(env),
+    redirectUri: getMlRedirectUri(env),
+    notificationsUrl: getMlNotificationsUrl(env),
+    hasUserToken,
+    userTokenValid,
+    hasClientToken,
+    lastClientCredStatus: clientCredState.lastStatus,
+    mode
+  };
 }
 
 /**
@@ -167,6 +352,15 @@ function extractMlbId(rawUrl) {
   if (direct) return direct[1].replace('-', '').toUpperCase();
 
   return null;
+}
+
+/**
+ * Converte miniatura padrão `-I.jpg` do ML para imagem HD `-O.jpg`.
+ */
+function upgradeMlThumbToHd(url) {
+  const u = String(url || '').trim().replace(/^http:/i, 'https:');
+  if (!u) return '';
+  return u.replace(/-I\.(jpg|jpeg|webp)$/i, '-O.$1');
 }
 
 /**
@@ -339,7 +533,8 @@ function parseMlProductHtml(html) {
 
 /**
  * Converte qualquer link do Mercado Livre (produto, /p/MLB, /up/MLBU, meli.la, /social/)
- * em link afiliado oficial + consulta metadados ao vivo (API OAuth se ativa, senão HTML/JSON-LD).
+ * em link afiliado oficial + consulta metadados ao vivo (API OAuth/Client Credentials se ativa,
+ * com suporte a /items/{id} e catálogo /products/{id}; senão fallback HTML/JSON-LD).
  */
 async function lookupMlItemByUrl(rawUrl, opts = {}) {
   const affiliateUrl = await buildMlAffiliateUrl(rawUrl, opts);
@@ -356,13 +551,14 @@ async function lookupMlItemByUrl(rawUrl, opts = {}) {
   let meta = { title: '', salePrice: 0, origPrice: 0, discPct: 0, imageUrl: '' };
   let source = 'affiliate_only';
 
-  // 1. Tenta API oficial do Mercado Livre se OAuth estiver ativo e houver ID MLB (não MLBU)
+  // 1. Tenta API oficial do Mercado Livre se OAuth/Client Credentials estiver ativo e houver ID MLB
   if (mlbId && /^MLB\d+$/.test(mlbId) && isMlApiConfigured(opts.env)) {
     try {
-      const token = await getValidMlAccessToken(opts);
+      const token = opts.accessToken || (await getValidMlAccessToken(opts));
       if (token) {
+        const headers = { Authorization: `Bearer ${token}` };
         const res = await httpClient.get(`${ML_API_BASE}/items/${mlbId}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
           timeout: opts.timeoutMs || 10000,
           validateStatus: () => true
         });
@@ -375,9 +571,30 @@ async function lookupMlItemByUrl(rawUrl, opts = {}) {
             salePrice,
             origPrice: origPrice > salePrice ? origPrice : 0,
             discPct: origPrice > salePrice && salePrice > 0 ? Math.round(((origPrice - salePrice) / origPrice) * 100) : 0,
-            imageUrl: (d.pictures?.[0]?.secure_url || d.pictures?.[0]?.url || d.thumbnail || '').replace(/^http:/, 'https:')
+            imageUrl: upgradeMlThumbToHd(d.pictures?.[0]?.secure_url || d.pictures?.[0]?.url || d.thumbnail || '')
           };
           source = 'ml_official_api';
+        } else if (res.status === 404) {
+          // Links /p/MLB... frequentemente são Product IDs de catálogo (/products/{id})
+          const prodRes = await httpClient.get(`${ML_API_BASE}/products/${mlbId}`, {
+            headers,
+            timeout: opts.timeoutMs || 10000,
+            validateStatus: () => true
+          });
+          if (prodRes.status === 200 && prodRes.data?.name) {
+            const p = prodRes.data;
+            const buyBox = p.buy_box_winner || {};
+            const salePrice = Number(buyBox.price) || 0;
+            const origPrice = Number(buyBox.original_price) || 0;
+            meta = {
+              title: cleanProductTitle(p.name),
+              salePrice,
+              origPrice: origPrice > salePrice ? origPrice : 0,
+              discPct: origPrice > salePrice && salePrice > 0 ? Math.round(((origPrice - salePrice) / origPrice) * 100) : 0,
+              imageUrl: upgradeMlThumbToHd(p.pictures?.[0]?.url || '')
+            };
+            source = 'ml_catalog_api';
+          }
         }
       }
     } catch (_) {}
@@ -423,18 +640,113 @@ async function lookupMlItemByUrl(rawUrl, opts = {}) {
   return result;
 }
 
+/**
+ * Busca ofertas reais com desconto direto na API oficial do Mercado Livre (`/sites/MLB/search`).
+ * Retorna `[]` silenciosamente se o app ainda estiver aguardando aprovação no DevCenter.
+ */
+async function searchMlDealsByApi(opts = {}) {
+  const limit = Math.min(20, Math.max(1, Number(opts.limit) || 10));
+  const minDiscount = Math.max(5, Number(opts.minDiscount) || 15);
+  const minPrice = Math.max(10, Number(opts.minPrice) || 25);
+  const keywords = Array.isArray(opts.keywords) && opts.keywords.length > 0
+    ? opts.keywords
+    : ML_API_SEARCH_SEEDS.slice(0, 3);
+
+  const cacheKey = `${keywords.join('|')}:${limit}:${minDiscount}`;
+  if (!opts.forceRefresh && !opts.httpClient) {
+    const cached = dealsApiCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const token = opts.accessToken || (await getValidMlAccessToken(opts));
+  if (!token) return [];
+
+  const httpClient = opts.httpClient || axios;
+  const seen = new Set();
+  const deals = [];
+
+  for (const kw of keywords) {
+    if (deals.length >= limit) break;
+    try {
+      const url = `${ML_API_BASE}/sites/MLB/search?q=${encodeURIComponent(kw)}&condition=new&limit=18`;
+      const res = await httpClient.get(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: opts.timeoutMs || 10000,
+        validateStatus: () => true
+      });
+      if (res.status !== 200 || !Array.isArray(res.data?.results)) continue;
+
+      for (const r of res.data.results) {
+        if (deals.length >= limit) break;
+        const id = String(r.id || '').toUpperCase();
+        if (!id || seen.has(id)) continue;
+
+        const salePrice = Number(r.price) || 0;
+        const origPrice = Number(r.original_price) || 0;
+        if (salePrice < minPrice || origPrice <= salePrice) continue;
+
+        const discPct = Math.round(((origPrice - salePrice) / origPrice) * 100);
+        if (discPct < minDiscount || discPct > 85) continue;
+
+        const rawUrl = String(r.permalink || '').trim();
+        const affiliateUrl = await buildMlAffiliateUrl(rawUrl, { env: opts.env, skipExpand: true });
+        if (!affiliateUrl) continue;
+
+        const title = cleanProductTitle(r.title || '');
+        if (!title || title.length < 6) continue;
+
+        const imageUrl = upgradeMlThumbToHd(r.thumbnail || '');
+        const item = {
+          id,
+          canonicalId: `ml_${id}`,
+          store: 'Mercado Livre',
+          title,
+          salePrice,
+          origPrice,
+          discPct,
+          priceCurrent: salePrice.toFixed(2).replace('.', ','),
+          priceOld: origPrice.toFixed(2).replace('.', ','),
+          discountPercent: discPct,
+          rawUrl,
+          affiliateUrl,
+          imageUrl,
+          freeShipping: Boolean(r.shipping?.free_shipping),
+          source: 'ml_official_api',
+          formattedText: buildMlOfferCopy({ title, salePrice, origPrice, discPct, affiliateUrl })
+        };
+        seen.add(id);
+        deals.push(item);
+      }
+    } catch (_) {}
+  }
+
+  deals.sort((a, b) => (b.discPct - a.discPct) || (Number(b.freeShipping) - Number(a.freeShipping)));
+  const finalDeals = deals.slice(0, limit);
+  if (finalDeals.length > 0 && !opts.httpClient) {
+    dealsApiCache.set(cacheKey, finalDeals);
+  }
+  return finalDeals;
+}
+
 module.exports = {
   ML_API_BASE,
   ML_AUTH_URL,
   ML_TOKEN_URL,
+  createPkcePair,
   isMlApiConfigured,
+  isMlPkceEnabled,
   getMlRedirectUri,
+  getMlNotificationsUrl,
   getMlAuthorizeUrl,
   exchangeMlOAuthCode,
+  getMlClientCredentialsToken,
   getValidMlAccessToken,
+  getMlApiStatus,
   extractMlbId,
+  upgradeMlThumbToHd,
   buildMlAffiliateUrl,
   parseMlProductHtml,
   buildMlOfferCopy,
-  lookupMlItemByUrl
+  lookupMlItemByUrl,
+  searchMlDealsByApi
 };

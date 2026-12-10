@@ -10,15 +10,20 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const crypto = require('crypto');
 const {
   isMlApiConfigured,
+  isMlPkceEnabled,
   getMlAuthorizeUrl,
   exchangeMlOAuthCode,
+  getMlClientCredentialsToken,
   getValidMlAccessToken,
+  getMlApiStatus,
   extractMlbId,
   buildMlAffiliateUrl,
   parseMlProductHtml,
-  lookupMlItemByUrl
+  lookupMlItemByUrl,
+  searchMlDealsByApi
 } = require('../mlApi');
 const { validateOfferBeforeDispatch } = require('../offerValidator');
 const { loadSchedulesConfig } = require('../configLoader');
@@ -128,4 +133,112 @@ test('5. schedules.json: Amazon e Mercado Livre priorizados na rotação para ac
   assert.ok(amazonTurns >= 2, 'Amazon deve ter pelo menos 2 slots em catalogTurns para acelerar meta de 10 vendas/30d');
   assert.ok(mlTurns >= 2, 'Mercado Livre deve ter pelo menos 2 slots em catalogTurns');
   assert.ok((cfg.rotation?.brandCommissionWeights?.amazon || 0) >= 2.5);
+});
+
+test('6. OAuth 2.0 PKCE S256 (segurança 100% DevCenter): gera code_challenge/state e envia code_verifier correspondente', async () => {
+  const mockEnv = { ML_APP_ID: '2455496430494621', ML_SECRET_KEY: 'TEST_PKCE_SECRET', ML_USE_PKCE: 'true' };
+  assert.equal(isMlPkceEnabled(mockEnv), true);
+
+  const authUrl = getMlAuthorizeUrl(mockEnv);
+  const parsed = new URL(authUrl);
+  const challenge = parsed.searchParams.get('code_challenge');
+  const method = parsed.searchParams.get('code_challenge_method');
+  const state = parsed.searchParams.get('state');
+  assert.equal(method, 'S256');
+  assert.ok(challenge && challenge.length >= 40);
+  assert.ok(state && state.length >= 16);
+
+  const tmpFile = path.join(os.tmpdir(), `ml_pkce_test_${Date.now()}.json`);
+  try {
+    let sentVerifier = '';
+    const res = await exchangeMlOAuthCode('TG-PKCE-CODE', {
+      env: mockEnv,
+      state,
+      tokenPath: tmpFile,
+      httpClient: {
+        async post(_url, body) {
+          const sp = new URLSearchParams(body);
+          sentVerifier = sp.get('code_verifier') || '';
+          return {
+            status: 200,
+            data: { access_token: 'APP_USR-PKCE-OK', refresh_token: 'TG-PKCE-REF', expires_in: 21600, user_id: 777 }
+          };
+        }
+      }
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.pkceUsed, true);
+    const recomputedChallenge = crypto.createHash('sha256').update(sentVerifier).digest('base64')
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    assert.equal(recomputedChallenge, challenge);
+  } finally {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  }
+});
+
+test('7. Client Credentials automático e getMlApiStatus: obtém token sem expor segredos', async () => {
+  const mockEnv = { ML_APP_ID: '2455496430494621', ML_SECRET_KEY: 'SUPER_SECRET_NEVER_EXPOSE', ML_USE_PKCE: 'true' };
+  const token = await getMlClientCredentialsToken({
+    env: mockEnv,
+    httpClient: {
+      async post(url, body) {
+        assert.equal(url, 'https://api.mercadolibre.com/oauth/token');
+        assert.ok(body.includes('grant_type=client_credentials'));
+        return { status: 200, data: { access_token: 'APP_USR-CC-TOKEN', expires_in: 21600 } };
+      }
+    }
+  });
+  assert.equal(token, 'APP_USR-CC-TOKEN');
+
+  const st = getMlApiStatus({ env: mockEnv, tokenPath: path.join(os.tmpdir(), 'nonexistent_ml_tok.json') });
+  assert.equal(st.configured, true);
+  assert.equal(st.pkceEnabled, true);
+  assert.ok(st.notificationsUrl.endsWith('/api/ml/notifications'));
+  assert.ok(!JSON.stringify(st).includes('SUPER_SECRET_NEVER_EXPOSE'));
+});
+
+test('8. searchMlDealsByApi: filtra ofertas reais >=15% OFF, converte imagem HD, injeta tag oficial e passa Quality Gate', async () => {
+  const deals = await searchMlDealsByApi({
+    accessToken: 'APP_USR-MOCK',
+    keywords: ['monitor gamer'],
+    limit: 5,
+    httpClient: {
+      async get(url, cfg) {
+        assert.ok(url.includes('/sites/MLB/search'));
+        assert.equal(cfg.headers.Authorization, 'Bearer APP_USR-MOCK');
+        return {
+          status: 200,
+          data: {
+            results: [
+              {
+                id: 'MLB69726361',
+                title: 'Monitor Gamer Gigabyte 23.8 IPS 144Hz Full HD',
+                price: 524.9,
+                original_price: 649.9,
+                permalink: 'https://www.mercadolivre.com.br/p/MLB69726361',
+                thumbnail: 'http://http2.mlstatic.com/D_123456-MLB-I.jpg',
+                shipping: { free_shipping: true }
+              },
+              {
+                id: 'MLB99999999',
+                title: 'Item sem desconto real',
+                price: 100,
+                original_price: 100,
+                permalink: 'https://www.mercadolivre.com.br/p/MLB99999999',
+                thumbnail: 'http://http2.mlstatic.com/D_999-I.jpg'
+              }
+            ]
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(deals.length, 1);
+  assert.equal(deals[0].discPct, 19);
+  assert.equal(deals[0].imageUrl, 'https://http2.mlstatic.com/D_123456-MLB-O.jpg');
+  assert.ok(deals[0].affiliateUrl.includes('matt_word=azs5603820'));
+  assert.ok(deals[0].affiliateUrl.includes('matt_tool=12773754'));
+  const gate = validateOfferBeforeDispatch({ title: deals[0].title, text: deals[0].formattedText, url: deals[0].affiliateUrl });
+  assert.equal(gate.valid, true, `Oferta API ML deve passar Quality Gate (${gate.reason})`);
 });

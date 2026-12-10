@@ -46,8 +46,12 @@ const {
 } = require('./shopeeApi');
 const {
   isMlApiConfigured,
+  isMlPkceEnabled,
+  getMlRedirectUri,
+  getMlNotificationsUrl,
   getMlAuthorizeUrl,
   exchangeMlOAuthCode,
+  getMlApiStatus,
   lookupMlItemByUrl
 } = require('./mlApi');
 const { shortenLinksInText } = require('./linkShortener');
@@ -1806,22 +1810,24 @@ app.get('/api/shopee/shops', requireApiAuth, async (req, res) => {
   }
 });
 
-// ── Mercado Livre Pro (Conversor Anti-Vazamento + Radar Ao Vivo + OAuth 2.0 Callback) ──
+// ── Mercado Livre Pro (Conversor Anti-Vazamento + Radar Ao Vivo + OAuth 2.0 PKCE + Webhook) ──
 app.get('/api/ml/callback', async (req, res) => {
   const code = String(req.query.code || '').trim();
+  const state = String(req.query.state || '').trim();
   const errParam = String(req.query.error || '').trim();
   if (errParam) {
     return res.status(400).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mercado Livre OAuth</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>⚠️ Autorização Mercado Livre cancelada</h2><p>Motivo: ${errParam.replace(/[<>&"]/g, '')}</p></body></html>`);
   }
   if (!code) {
-    return res.status(200).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PreçoSmart ML OAuth Callback</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>🟡 Callback OAuth Mercado Livre PreçoSmart ativo</h2><p>Status da integração OpenPlatform: <strong>${isMlApiConfigured() ? 'Credenciais configuradas ✅' : 'Aguardando aprovação DevCenter (ML_APP_ID / ML_SECRET_KEY)'}</strong></p></body></html>`);
+    const mlSt = getMlApiStatus();
+    return res.status(200).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PreçoSmart ML OAuth Callback</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>🟡 Callback OAuth Mercado Livre PreçoSmart ativo</h2><p>Status OpenPlatform: <strong>${mlSt.configured ? `Credenciais configuradas ✅ (PKCE: ${mlSt.pkceEnabled ? 'ON' : 'OFF'} | Modo: ${mlSt.mode})` : 'Aguardando ML_APP_ID / ML_SECRET_KEY no .env'}</strong></p></body></html>`);
   }
   if (!isMlApiConfigured()) {
     return res.status(503).send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>ML OAuth</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>⚠️ Credenciais ML_APP_ID / ML_SECRET_KEY ainda não configuradas no .env</h2></body></html>`);
   }
   try {
-    await exchangeMlOAuthCode(code);
-    logEntry('ML_OAUTH', '✅ Token OAuth 2.0 do Mercado Livre obtido e salvo localmente com segurança!');
+    const exchanged = await exchangeMlOAuthCode(code, { state });
+    logEntry('ML_OAUTH', `✅ Token OAuth 2.0 do Mercado Livre obtido e salvo localmente com segurança! (PKCE: ${exchanged.pkceUsed ? 'S256' : 'off'})`);
     res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mercado Livre Conectado</title></head><body style="font-family:sans-serif;background:#0a0e1a;color:#f8fafc;padding:2rem"><h2>✅ Mercado Livre OpenPlatform conectado com sucesso!</h2><p>Os tokens foram salvos localmente com segurança e renovação automática ativa. Pode fechar esta aba.</p></body></html>`);
   } catch (err) {
     logEntry('ERROR', `Falha no callback OAuth Mercado Livre: ${err.message}`);
@@ -1829,13 +1835,33 @@ app.get('/api/ml/callback', async (req, res) => {
   }
 });
 
+// Webhook oficial de notificações do Mercado Livre (exige resposta HTTP 200 rápida < 500ms)
+app.post('/api/ml/notifications', (req, res) => {
+  const payload = req.body && typeof req.body === 'object' ? req.body : {};
+  const expectedAppId = String(process.env.ML_APP_ID || '').trim();
+  if (expectedAppId && payload.application_id && String(payload.application_id) !== expectedAppId) {
+    return res.status(403).json({ ok: false, error: 'application_id inválido' });
+  }
+  const topic = String(payload.topic || 'unknown').slice(0, 60);
+  const resource = String(payload.resource || '').slice(0, 120);
+  logEntry('ML_WEBHOOK', `🔔 Notificação Mercado Livre recebida | tópico: ${topic}${resource ? ` | recurso: ${resource}` : ''}`);
+  return res.status(200).json({ ok: true, received: true });
+});
+
+app.get('/api/ml/status', requireApiAuth, (req, res) => {
+  res.json({ ok: true, ...getMlApiStatus() });
+});
+
 app.get('/api/ml/oauth-url', requireApiAuth, (req, res) => {
   const url = getMlAuthorizeUrl();
   res.json({
     ok: true,
     configured: isMlApiConfigured(),
+    pkceEnabled: isMlPkceEnabled(),
     authorizeUrl: url,
-    callbackUrl: 'https://precosmart-b8pg.onrender.com/api/ml/callback'
+    callbackUrl: getMlRedirectUri(),
+    notificationsUrl: getMlNotificationsUrl(),
+    status: getMlApiStatus()
   });
 });
 
