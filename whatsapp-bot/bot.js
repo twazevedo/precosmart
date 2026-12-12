@@ -42,6 +42,7 @@ const {
   lookupShopeeItemByUrl,
   fetchExtraCommissionOffers,
   fetchTopCommissionShops,
+  buildLiveShopeeOfferCopy,
   getNextLiveExtraCommissionDeal
 } = require('./shopeeApi');
 const {
@@ -2814,10 +2815,84 @@ async function handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text) {
   };
 
   const trimmed = text.trim();
-  const isMl = /^\/(?:ml|buscarml|mlflash|mlstatus)(?:\s|$)/i.test(trimmed);
+  const isMl = /^\/(?:ml|buscarml|mlflash|mlstatus|1212|promo1212)(?:\s|$)/i.test(trimmed);
 
   try {
     if (isMl) {
+      // /1212 ou /1212 postar — Radar Especial 12.12 (maiores quedas reais em Shopee + ML + Amazon!)
+      if (/^\/(?:1212|promo1212)(?:\s|$)/i.test(trimmed)) {
+        const shouldPost = /^\/(?:1212|promo1212)\s+(?:postar|disparar|lan[cç]ar)$/i.test(trimmed);
+        const [shpDeals, mlDeals, amzDeals] = await Promise.all([
+          isShopeeApiConfigured() ? fetchExtraCommissionOffers({ limit: 4, minCommissionRate: 0.08, minRating: 4.6, minSales: 20 }) : Promise.resolve([]),
+          fetchLiveMlDeals({ limit: 4, forceRefresh: true }),
+          fetchLiveAmazonDeals({ limit: 4, maxFastTicket: 150, forceRefresh: true })
+        ]);
+
+        const topShp = shpDeals[0] || null;
+        const topMl = mlDeals[0] || null;
+        const topAmz = amzDeals[0] || null;
+
+        if (shouldPost) {
+          if (getTargetJids().length === 0) {
+            await reply('⚠️ Nenhum grupo VIP configurado.');
+            return;
+          }
+          const queuedNames = [];
+          if (topShp) {
+            const shortUrl = (await generateShopeeShortLink(topShp.productLink, ['precosmart', '1212'], { skipExpand: true })) || topShp.offerLink;
+            if (shortUrl) {
+              const enq = dispatchQueue.enqueue({
+                type: topShp.imageUrl ? 'image' : 'text',
+                imageUrl: topShp.imageUrl || null,
+                text: buildLiveShopeeOfferCopy(topShp, shortUrl),
+                title: topShp.title,
+                store: 'Shopee 12.12',
+                url: shortUrl,
+                canonicalIds: [topShp.id],
+                keyword: topShp.title,
+                source: 'EVENT_1212_SHOPEE',
+                force: true
+              }, { priority: true, bypassLimit: true });
+              if (enq.accepted) queuedNames.push(`🟠 Shopee: ${topShp.title.slice(0, 42)} (-${topShp.discPct}% OFF)`);
+            }
+          }
+          for (const item of [topMl, topAmz].filter(Boolean)) {
+            const enq = dispatchQueue.enqueue({
+              type: item.imageUrl ? 'image' : 'text',
+              imageUrl: item.imageUrl || null,
+              text: item.formattedText,
+              title: item.title,
+              store: item.store,
+              url: item.affiliateUrl,
+              canonicalIds: item.canonicalIds || (item.canonicalId ? [item.canonicalId] : []),
+              keyword: item.title,
+              source: 'EVENT_1212_LIVE',
+              force: true
+            }, { priority: true, bypassLimit: true });
+            if (enq.accepted) queuedNames.push(`💥 ${item.store}: ${item.title.slice(0, 42)}${item.discountPercent ? ` (-${item.discountPercent}% OFF)` : ''}`);
+          }
+          await reply(
+            queuedNames.length
+              ? `🔥 *COMBO ESPECIAL 12.12 ENFILEIRADO NO GRUPO VIP!*\n\n${queuedNames.join('\n')}`
+              : '⚠️ Nenhuma oferta 12.12 inédita disponível agora.'
+          );
+          logEntry('EVENT_1212', `Comando /1212 postar enfileirou ${queuedNames.length} oferta(s)`);
+          return;
+        }
+
+        const lines = [];
+        if (topShp) lines.push(`🟠 *Shopee 12.12:* ${topShp.title}\n   💥 R$ ${topShp.salePrice.toFixed(2).replace('.', ',')} *(-${topShp.discPct}% OFF • Com. ${topShp.commissionPct}%)*`);
+        if (topMl) lines.push(`🟡 *Mercado Livre 12.12:* ${topMl.title}\n   💥 R$ ${topMl.priceCurrent || '–'}${topMl.discountPercent ? ` *(-${topMl.discountPercent}% OFF)*` : ''}${topMl.coupon ? ` • 🎟️ \`${topMl.coupon}\`` : ''}`);
+        if (topAmz) lines.push(`📦 *Amazon 12.12:* ${topAmz.title}\n   💥 R$ ${topAmz.priceCurrent || '–'}${topAmz.discountPercent ? ` *(-${topAmz.discountPercent}% OFF)*` : ''}${topAmz.coupon ? ` • 🎟️ \`${topAmz.coupon}\`` : ''}`);
+
+        await reply(
+          `🔥 *RADAR ESPECIAL 12.12 — MAIORES DESCONTOS AGORA!*\n\n` +
+          (lines.length ? lines.join('\n\n') : '⚠️ Carregando novas ofertas 12.12...') +
+          `\n\n🚀 _Envie \`/1212 postar\` para disparar esse combo 12.12 direto no Grupo VIP!_`
+        );
+        return;
+      }
+
       // /mlstatus ou /ml status
       if (/^\/(?:mlstatus|ml\s+status)$/i.test(trimmed)) {
         const st = getMlApiStatus();
@@ -3172,7 +3247,7 @@ async function handleIncomingMessage(sock, msg) {
       await handleOwnerShopeeCommand(sock, msg, remoteJid, text);
       return;
     }
-    if (/^\/(?:ml|buscarml|mlflash|mlstatus|amazon)(?:\s|$)/i.test(text)) {
+    if (/^\/(?:ml|buscarml|mlflash|mlstatus|1212|promo1212|amazon)(?:\s|$)/i.test(text)) {
       await handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text);
       return;
     }

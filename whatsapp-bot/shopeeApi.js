@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const LRUCache = require('./lruCache');
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
+const { getActivePromoEvent } = require('./configLoader');
 
 const SHOPEE_GRAPHQL_ENDPOINT = 'https://open-api.affiliate.shopee.com.br/graphql';
 
@@ -440,14 +441,23 @@ async function fetchExtraCommissionOffers(options = {}) {
       filtered.push(item);
     }
 
-    // Ordena por score de conversão x comissão real (equilibra % alta com prova social)
-    filtered.sort((a, b) => {
-      const scoreA = a.commissionRate * Math.log10(a.sales + 10) * (1 + a.discPct / 150);
-      const scoreB = b.commissionRate * Math.log10(b.sales + 10) * (1 + b.discPct / 150);
+    // Durante mega-datas (12.12 / 11.11 / Black Friday), prioriza agressivamente maiores quedas reais (% OFF)
+    const promoEvent = getActivePromoEvent(new Date(), options.env || process.env);
+    const strongDiscountPool = promoEvent.active
+      ? filtered.filter((it) => it.discPct >= 20)
+      : [];
+    const workingPool = strongDiscountPool.length >= Math.min(limit, 3) ? strongDiscountPool : filtered;
+
+    // Ordena por score de conversão x comissão real (com turbo de desconto em mega-datas)
+    workingPool.sort((a, b) => {
+      const discMultA = promoEvent.active ? (1 + (a.discPct / 55) + (a.discPct >= 35 ? 0.45 : 0)) : (1 + a.discPct / 150);
+      const discMultB = promoEvent.active ? (1 + (b.discPct / 55) + (b.discPct >= 35 ? 0.45 : 0)) : (1 + b.discPct / 150);
+      const scoreA = a.commissionRate * Math.log10(a.sales + 10) * discMultA;
+      const scoreB = b.commissionRate * Math.log10(b.sales + 10) * discMultB;
       return scoreB - scoreA;
     });
 
-    return filtered.slice(0, limit);
+    return workingPool.slice(0, limit);
   } catch (err) {
     console.warn(`[ShopeeAPI] Falha ao buscar productOfferV2 (${keyword || 'geral'}): ${err.message}`);
     return [];
@@ -511,13 +521,18 @@ function buildLiveShopeeOfferCopy(p, shortUrl) {
     ? `${(p.sales / 1000).toFixed(1).replace('.0', '').replace('.', ',')} mil`
     : String(p.sales);
 
-  let header = '🔥 *ACHADINHO SHOPEE QUE TÁ VALENDO MUITO!* ⚡';
-  if (p.salePrice <= 29.90) {
-    header = `🪙 *ACHADINHO DE ${brl(p.salePrice)} NA SHOPEE!* 🔥`;
-  } else if (p.discPct >= 50) {
-    header = `🚨 *METADE DO PREÇO NA SHOPEE (-${p.discPct}% OFF)!* 💥`;
+  const promoEvent = getActivePromoEvent();
+  const eventPrefix = promoEvent.active ? `${promoEvent.tag} ` : '';
+
+  let header = `🔥 *ACHADINHO ${eventPrefix}SHOPEE QUE TÁ VALENDO MUITO!* ⚡`;
+  if (p.discPct >= 50) {
+    header = `🚨 *${eventPrefix}METADE DO PREÇO NA SHOPEE (-${p.discPct}% OFF)!* 💥`;
+  } else if (p.discPct >= 30 && promoEvent.active) {
+    header = `🔥 *ESPECIAL ${promoEvent.tag} SHOPEE (-${p.discPct}% OFF)!* 💥`;
+  } else if (p.salePrice <= 29.90) {
+    header = `🪙 *ACHADINHO ${eventPrefix}DE ${brl(p.salePrice)} NA SHOPEE!* 🔥`;
   } else if (p.sales >= 1000 && p.rating >= 4.8) {
-    header = `🏆 *CAMPEÃO DE VENDAS (+${salesLabel}) • NOTA ${p.rating.toFixed(1)}!* ⭐`;
+    header = `🏆 *${eventPrefix}CAMPEÃO DE VENDAS (+${salesLabel}) • NOTA ${p.rating.toFixed(1)}!* ⭐`;
   } else if (p.discPct >= 30) {
     header = `💥 *PREÇO DESPENCOU NA SHOPEE (-${p.discPct}% OFF)!* ⚡`;
   }
@@ -539,12 +554,15 @@ function buildLiveShopeeOfferCopy(p, shortUrl) {
   if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (${salesLabel}+ vendidos)`);
   proofParts.push(`🏪 ${p.shopName}`);
   const proofLine = `${proofParts.join(' • ')}\n`;
+  const couponTip = promoEvent.active
+    ? `🎟️ _Ative os cupons ${promoEvent.tag} + Frete Grátis no App da Shopee!_`
+    : `🎟️ _Ative o cupom de Frete Grátis no App da Shopee!_`;
 
   return `${header}
 
 🛒 *${p.title}*
 
-${priceBlock}${proofLine}🎟️ _Ative o cupom de Frete Grátis no App da Shopee!_
+${priceBlock}${proofLine}${couponTip}
 
 👇 *PEGUE NO APP ANTES QUE ACABE:*
 🔗 ${shortUrl}

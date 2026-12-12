@@ -149,6 +149,45 @@ function getPechinchouStoreSlugs() {
   return all;
 }
 
+/**
+ * Detecta automaticamente grandes datas promocionais do varejo (ex.: 12.12, 11.11, Black Friday)
+ * para ativar selos de urgência, priorizar maiores descontos reais e reforçar lojas em guerra de preços.
+ * Pode ser forçado via `MEGA_PROMO_MODE=12.12` ou desativado com `MEGA_PROMO_MODE=off`.
+ */
+function getActivePromoEvent(nowDate = new Date(), env = process.env) {
+  const override = String(env.MEGA_PROMO_MODE || '').trim().toLowerCase();
+  if (override === 'off' || override === 'false' || override === '0') {
+    return { active: false, id: null, tag: '', badge: '', minDiscountBoost: 0 };
+  }
+  if (override === '12.12' || override === '1212') {
+    return { active: true, id: '12.12', tag: '12.12', badge: '🔥 ESPECIAL 12.12', minDiscountBoost: 25 };
+  }
+
+  const tz = env.TZ || 'America/Sao_Paulo';
+  let day = nowDate.getDate();
+  let month = nowDate.getMonth() + 1;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' }).formatToParts(nowDate);
+    const mPart = parts.find((p) => p.type === 'month');
+    const dPart = parts.find((p) => p.type === 'day');
+    if (mPart && dPart) {
+      month = Number(mPart.value);
+      day = Number(dPart.value);
+    }
+  } catch (_) {}
+
+  if (month === 12 && day >= 11 && day <= 13) {
+    return { active: true, id: '12.12', tag: '12.12', badge: '🔥 ESPECIAL 12.12', minDiscountBoost: 25 };
+  }
+  if (month === 11 && day >= 10 && day <= 12) {
+    return { active: true, id: '11.11', tag: '11.11', badge: '🔥 ESPECIAL 11.11', minDiscountBoost: 25 };
+  }
+  if (month === 11 && day >= 24 && day <= 30) {
+    return { active: true, id: 'black_friday', tag: 'BLACK FRIDAY', badge: '🖤 BLACK FRIDAY', minDiscountBoost: 30 };
+  }
+  return { active: false, id: null, tag: '', badge: '', minDiscountBoost: 0 };
+}
+
 module.exports = {
   loadStoresConfig,
   loadSchedulesConfig,
@@ -157,5 +196,6 @@ module.exports = {
   getAntiFloodConfig,
   getAwinMerchants,
   getPechinchouStoreSlugs,
+  getActivePromoEvent,
   parseHHMM
 };

@@ -31,7 +31,8 @@ const {
   searchMlProductDeals
 } = require('../mlApi');
 const { validateOfferBeforeDispatch } = require('../offerValidator');
-const { loadSchedulesConfig } = require('../configLoader');
+const { loadSchedulesConfig, getActivePromoEvent } = require('../configLoader');
+const { scoreLiveDiscountDeal } = require('../pechinchouCrawler');
 
 test('1. extractMlbId: extrai IDs de /p/MLB, /up/MLBU, MLB- e item_id/wid', () => {
   assert.equal(
@@ -316,4 +317,20 @@ test('10. searchMlProductDeals & checkMlApprovalAndActivate: fallback afiliado e
   assert.equal(approved.active, true);
   assert.equal(approved.newlyApproved, true);
   assert.ok(approved.authorizeUrl.includes('code_challenge_method=S256'));
+});
+
+test('11. Modo Especial 12.12: detecta automaticamente 12/12 e prioriza maiores descontos reais + cupons', () => {
+  const ev1212 = getActivePromoEvent(new Date('2026-12-12T15:00:00Z'), {});
+  assert.equal(ev1212.active, true);
+  assert.equal(ev1212.id, '12.12');
+
+  const evNormal = getActivePromoEvent(new Date('2026-07-15T15:00:00Z'), {});
+  assert.equal(evNormal.active, false);
+
+  const evOff = getActivePromoEvent(new Date('2026-12-12T15:00:00Z'), { MEGA_PROMO_MODE: 'off' });
+  assert.equal(evOff.active, false);
+
+  const bigDiscountWithCoupon = scoreLiveDiscountDeal({ store: 'Shopee', discountPercent: 48, coupon: '1212OFF', priceCurrent: '79,90' }, true);
+  const weakNoDiscount = scoreLiveDiscountDeal({ store: 'Loja Generica', discountPercent: 5, coupon: null, priceCurrent: '499,90' }, true);
+  assert.ok(bigDiscountWithCoupon > weakNoDiscount + 80);
 });

@@ -11,7 +11,26 @@ const { AFFILIATE } = require('./catalog');
 const { replaceAffiliateTags, expandUrl, cleanCompetitorArtifacts, isCompetitorUrl, extractCanonicalId } = require('./mirror');
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { shortenUrl } = require('./linkShortener');
-const { getPechinchouStoreSlugs } = require('./configLoader');
+const { getPechinchouStoreSlugs, getActivePromoEvent } = require('./configLoader');
+
+const HOT_1212_STORES_RX = /(?:shopee|mercado\s*livre|amazon|aliexpress|magalu|magazine\s*luiza|kabum|nike|puma|stanley|olympikus)/i;
+
+/**
+ * Pontua prioridade de uma oferta ao vivo com foco em MAIORES DESCONTOS REAIS + CUPONS + lojas 12.12.
+ */
+function scoreLiveDiscountDeal(deal, promoActive = false) {
+  const disc = Number(deal?.discountPercent || deal?.discPct) || 0;
+  const hasCoupon = Boolean(deal?.coupon);
+  const hotStore = HOT_1212_STORES_RX.test(String(deal?.store || ''));
+  const price = parsePriceBRL(deal?.priceCurrent) || 9999;
+  let score = disc * 1.6;
+  if (disc >= 40) score += 20;
+  else if (disc >= 25) score += 10;
+  if (hasCoupon) score += 18;
+  if (promoActive && hotStore) score += 14;
+  if (price >= 14.90 && price <= 250) score += 10;
+  return score;
+}
 
 const PECHINCHOU_URL = 'https://pechinchou.com.br/';
 
@@ -162,13 +181,18 @@ async function formatSinglePromo(p, storeOverride) {
   const savingsNum = (oldPriceNum && priceNum && oldPriceNum > priceNum) ? Number((oldPriceNum - priceNum).toFixed(2)) : 0;
   const savingsFmt = savingsNum >= 1 ? formatPriceBRL(savingsNum) : null;
 
-  let header = `🔥 *OFERTA IMPERDÍVEL • ${storeName.toUpperCase()}!* ⚡`;
+  const promoEvent = getActivePromoEvent();
+  const evTag = promoEvent.active ? `${promoEvent.tag} • ` : '';
+
+  let header = `🔥 *${evTag}OFERTA IMPERDÍVEL • ${storeName.toUpperCase()}!* ⚡`;
   if (discountPercent && discountPercent >= 45) {
-    header = `🚨 *PREÇO DESPENCOU (-${discountPercent}% OFF) • ${storeName.toUpperCase()}!* 💥`;
+    header = `🚨 *${evTag}PREÇO DESPENCOU (-${discountPercent}% OFF) • ${storeName.toUpperCase()}!* 💥`;
   } else if (discountPercent && discountPercent >= 25) {
-    header = `💥 *DESCONTÃO (-${discountPercent}% OFF) NA ${storeName.toUpperCase()}!* ⚡`;
+    header = `💥 *${evTag}DESCONTÃO (-${discountPercent}% OFF) NA ${storeName.toUpperCase()}!* ⚡`;
+  } else if (couponCode && promoEvent.active) {
+    header = `🎟️ *CUPOM ${promoEvent.tag} ATIVO • ${storeName.toUpperCase()}!* 🔥`;
   } else if (priceNum && priceNum <= 29.90) {
-    header = `🪙 *ACHADINHO POR R$ ${priceCurrent} • ${storeName.toUpperCase()}!* 🔥`;
+    header = `🪙 *${evTag}ACHADINHO POR R$ ${priceCurrent} • ${storeName.toUpperCase()}!* 🔥`;
   }
 
   let copy = `${header}\n\n🛒 *${title}*\n\n`;
@@ -267,13 +291,15 @@ async function fetchPechinchouDeals(limit = 10) {
     if (!Array.isArray(rawPromos) || rawPromos.length === 0) return [];
 
     const deals = [];
-    for (const p of rawPromos.slice(0, limit * 3)) {
-      if (deals.length >= limit) break;
+    for (const p of rawPromos.slice(0, limit * 4)) {
+      if (deals.length >= limit * 2) break;
       if (p.status === 'closed' || p.status === 'paused') continue;
       const formatted = await formatSinglePromo(p);
       if (formatted) deals.push(formatted);
     }
-    return deals;
+    const promoEvent = getActivePromoEvent();
+    deals.sort((a, b) => scoreLiveDiscountDeal(b, promoEvent.active) - scoreLiveDiscountDeal(a, promoEvent.active));
+    return deals.slice(0, limit);
   } catch (err) {
     console.error('[Pechinchou] Erro no crawler:', err.message);
     return [];
@@ -313,6 +339,8 @@ async function fetchStorePromos(store, limitPerStore) {
   } catch (e) {
     console.warn(`[Pechinchou] Falha ao coletar loja ${store.name}:`, e.message);
   }
+  const promoEvent = getActivePromoEvent();
+  results.sort((a, b) => scoreLiveDiscountDeal(b, promoEvent.active) - scoreLiveDiscountDeal(a, promoEvent.active));
   return results;
 }
 
@@ -395,6 +423,9 @@ async function fetchLiveMlDeals({ limit = 12, forceRefresh = false } = {}) {
     merged.push(item);
   }
 
+  const promoEvent = getActivePromoEvent();
+  merged.sort((a, b) => scoreLiveDiscountDeal(b, promoEvent.active) - scoreLiveDiscountDeal(a, promoEvent.active));
+
   if (merged.length > 0) {
     liveStorePoolCache.ml = { items: merged, fetchedAt: now, cursor: 0 };
   }
@@ -438,6 +469,7 @@ module.exports = {
   fetchLiveAmazonDeals,
   fetchLiveMlDeals,
   getNextLiveStoreDeal,
+  scoreLiveDiscountDeal,
   formatSinglePromo,
   parsePriceBRL,
   formatPriceBRL,

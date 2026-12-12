@@ -7,6 +7,7 @@
 
 const { getAffiliateUrl, getBestCoupon, getTopDeals } = require('./catalog');
 const { evaluateDeal } = require('./dealScore');
+const { getActivePromoEvent } = require('./configLoader');
 
 const brl = (v) => (!v || isNaN(v)) ? 'R$ 0,00' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const now  = ()  => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
@@ -30,15 +31,20 @@ function buildOfferCaption(product) {
   const savings = oldPrice && oldPrice > final ? Number((oldPrice - final).toFixed(2)) : 0;
   const discPct = oldPrice && oldPrice > final ? Math.round((savings / oldPrice) * 100) : 0;
 
-  let catchphrase = '🔥 *CORRE QUE ESSE PREÇO TÁ IMPERDÍVEL!* ⚡';
-  if (final > 0 && final <= 29.90) {
-    catchphrase = `🪙 *ACHADINHO DE ${brl(final)} • PREÇO LÁ EMBAIXO!* 🔥`;
-  } else if (discPct >= 40) {
-    catchphrase = `🚨 *PREÇO DESPENCOU (-${discPct}% OFF)!* 💥`;
+  const promoEvent = getActivePromoEvent();
+  const evTag = promoEvent.active ? `${promoEvent.tag} • ` : '';
+
+  let catchphrase = `🔥 *${evTag}CORRE QUE ESSE PREÇO TÁ IMPERDÍVEL!* ⚡`;
+  if (discPct >= 40) {
+    catchphrase = `🚨 *${evTag}PREÇO DESPENCOU (-${discPct}% OFF)!* 💥`;
+  } else if (promoEvent.active && discPct >= 25) {
+    catchphrase = `🔥 *ESPECIAL ${promoEvent.tag} (-${discPct}% OFF)!* 💥`;
+  } else if (final > 0 && final <= 29.90) {
+    catchphrase = `🪙 *${evTag}ACHADINHO DE ${brl(final)} • PREÇO LÁ EMBAIXO!* 🔥`;
   } else if (product.rating && product.rating >= 4.9) {
-    catchphrase = `🏆 *NOTA ${Number(product.rating).toFixed(1)}/5 • CAMPEÃO DE VENDAS!* ⭐`;
+    catchphrase = `🏆 *${evTag}NOTA ${Number(product.rating).toFixed(1)}/5 • CAMPEÃO DE VENDAS!* ⭐`;
   } else if (discPct >= 20) {
-    catchphrase = `💥 *OFERTA RELÂMPAGO (-${discPct}% OFF)!* ⚡`;
+    catchphrase = `💥 *${evTag}OFERTA RELÂMPAGO (-${discPct}% OFF)!* ⚡`;
   }
 
   let instructions = '';
