@@ -64,22 +64,24 @@ function wrapLines(text, maxChars = 34, maxLines = 2) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let cur = '';
-  for (const w of words) {
+  let truncated = false;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
     const next = cur ? `${cur} ${w}` : w;
     if (next.length <= maxChars) {
       cur = next;
-    } else {
+    } else if (lines.length < maxLines - 1) {
       if (cur) lines.push(cur);
       cur = w;
-      if (lines.length >= maxLines - 1) break;
+    } else {
+      truncated = true;
+      break;
     }
   }
   if (cur && lines.length < maxLines) lines.push(cur);
-  if (lines.length === maxLines) {
-    const joined = lines.join(' ');
-    if (joined.length < words.join(' ').length && !lines[maxLines - 1].endsWith('...')) {
-      lines[maxLines - 1] = lines[maxLines - 1].slice(0, Math.max(4, maxChars - 3)).trim() + '...';
-    }
+  if (truncated && lines.length > 0) {
+    const last = lines[lines.length - 1];
+    lines[lines.length - 1] = last.slice(0, Math.max(4, maxChars - 3)).replace(/[\s,.-]+$/, '') + '...';
   }
   return lines.length ? lines : ['Oferta Exclusiva PrecoSmart'];
 }
