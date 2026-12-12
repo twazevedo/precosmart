@@ -35,6 +35,7 @@ const { fetchLiveAmazonDeals, fetchLiveMlDeals } = require('./pechinchouCrawler'
 const { upgradeToHdImage } = require('./mirror');
 const { cleanProductTitle } = require('./textSanitizer');
 const { escXml, wrapLines } = require('./instagramPack');
+const { getActivePromoEvent } = require('./configLoader');
 
 const execFileAsync = promisify(execFile);
 
@@ -126,11 +127,14 @@ function buildBrandHeaderSvg(badgeRight) {
 /**
  * Cena 1 — Amigo em choque olhando o celular + Smartinho curioso ao lado.
  */
-async function renderBuddyScene1Shock(outPath) {
+async function renderBuddyScene1Shock(outPath, promoEvent) {
   const base = await sharp(path.join(ASSETS_DIR, 'thiago_smartinho_01_shock.jpg'))
     .resize(W, H, { fit: 'cover', position: 'center' })
     .png()
     .toBuffer();
+
+  const rightBadge = promoEvent?.active ? `ESPECIAL ${promoEvent.tag}` : 'OFERTAS DE HOJE';
+  const bannerTxt = promoEvent?.active ? `ESPECIAL ${promoEvent.tag} • PREÇO DESPENCOU!` : 'PREÇO CHEIO NUNCA MAIS!';
 
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -141,10 +145,10 @@ async function renderBuddyScene1Shock(outPath) {
     </defs>
     <rect x="0" y="0" width="${W}" height="300" fill="url(#topFade)"/>
 
-    ${buildBrandHeaderSvg('OFERTAS DE HOJE')}
+    ${buildBrandHeaderSvg(rightBadge)}
 
-    <rect x="190" y="164" width="700" height="72" rx="36" fill="#EF4444" stroke="#FECACA" stroke-width="3"/>
-    <text x="540" y="211" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="33" font-weight="900" fill="#FFFFFF" letter-spacing="1.5">PREÇO CHEIO NUNCA MAIS!</text>
+    <rect x="120" y="164" width="840" height="72" rx="36" fill="#EF4444" stroke="#FECACA" stroke-width="3"/>
+    <text x="540" y="211" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="31" font-weight="900" fill="#FFFFFF" letter-spacing="1.2">${escXml(bannerTxt)}</text>
   </svg>`;
 
   await sharp(base)
@@ -156,11 +160,16 @@ async function renderBuddyScene1Shock(outPath) {
 /**
  * Cena 2 — Smartinho zoando o amigo com sacolas holográficas flutuando.
  */
-async function renderBuddyScene2Banter(outPath) {
+async function renderBuddyScene2Banter(outPath, promoEvent) {
   const base = await sharp(path.join(ASSETS_DIR, 'thiago_smartinho_02_banter.jpg'))
     .resize(W, H, { fit: 'cover', position: 'center' })
     .png()
     .toBuffer();
+
+  const rightBadge = promoEvent?.active ? `MEGA PROMO ${promoEvent.tag}` : 'RADAR 24H ATIVO';
+  const subBanner = promoEvent?.active
+    ? `${promoEvent.tag}  •  SHOPEE  •  AMAZON  •  MERCADO LIVRE`
+    : 'SHOPEE  •  AMAZON  •  MERCADO LIVRE';
 
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -171,10 +180,10 @@ async function renderBuddyScene2Banter(outPath) {
     </defs>
     <rect x="0" y="0" width="${W}" height="300" fill="url(#topFade)"/>
 
-    ${buildBrandHeaderSvg('RADAR 24H ATIVO')}
+    ${buildBrandHeaderSvg(rightBadge)}
 
-    <rect x="130" y="164" width="820" height="70" rx="35" fill="rgba(11,18,38,0.88)" stroke="#FF7337" stroke-width="3"/>
-    <text x="540" y="210" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="900" fill="#FFE600" letter-spacing="1">SHOPEE  •  AMAZON  •  MERCADO LIVRE</text>
+    <rect x="90" y="164" width="900" height="70" rx="35" fill="rgba(11,18,38,0.88)" stroke="#FF7337" stroke-width="3"/>
+    <text x="540" y="210" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="27" font-weight="900" fill="#FFE600" letter-spacing="1">${escXml(subBanner)}</text>
   </svg>`;
 
   await sharp(base)
@@ -186,7 +195,7 @@ async function renderBuddyScene2Banter(outPath) {
 /**
  * Cenas 3, 4 e 5 — Dois amigos na base apontando para cima, onde brilha o Card REAL da oferta!
  */
-async function renderBuddyDealScene(deal, prodBuf, index, total, outPath) {
+async function renderBuddyDealScene(deal, prodBuf, index, total, outPath, promoEvent) {
   const theme = STORE_THEMES[deal.storeKey] || STORE_THEMES.shopee;
   const base = await sharp(path.join(ASSETS_DIR, 'thiago_smartinho_03_present.jpg'))
     .resize(W, H, { fit: 'cover', position: 'center' })
@@ -219,7 +228,7 @@ async function renderBuddyDealScene(deal, prodBuf, index, total, outPath) {
       </linearGradient>
     </defs>
 
-    ${buildBrandHeaderSvg(`ACHADO ${index} DE ${total}`)}
+    ${buildBrandHeaderSvg(promoEvent?.active ? `${promoEvent.tag} • ${index} DE ${total}` : `ACHADO ${index} DE ${total}`)}
 
     <!-- Card luminoso de produto posicionado acima dos personagens (y: 174..1074) -->
     <rect x="72" y="174" width="936" height="900" rx="44" fill="rgba(9,14,32,0.92)" stroke="${theme.accent}" stroke-width="5"/>
@@ -263,7 +272,7 @@ async function renderBuddyDealScene(deal, prodBuf, index, total, outPath) {
 /**
  * Cenas 6 e 7 — Final festivo com os dois amigos celebrando e apontando para o QR Code + CTA!
  */
-async function renderBuddySceneFinale(outPath) {
+async function renderBuddySceneFinale(outPath, promoEvent) {
   const base = await sharp(path.join(ASSETS_DIR, 'thiago_smartinho_04_finale.jpg'))
     .resize(W, H, { fit: 'cover', position: 'center' })
     .png()
@@ -275,6 +284,9 @@ async function renderBuddySceneFinale(outPath) {
     color: { dark: '#0B1226', light: '#FFFFFF' }
   });
 
+  const rightBadge = promoEvent?.active ? `GRUPO VIP ${promoEvent.tag}` : 'ENTRADA 100% GRÁTIS';
+  const headline = promoEvent?.active ? `APROVEITA O ${promoEvent.tag} HOJE!` : 'ECONOMIZE TODO DIA!';
+
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="topFade" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -285,9 +297,9 @@ async function renderBuddySceneFinale(outPath) {
 
     <rect x="0" y="0" width="${W}" height="320" fill="url(#topFade)"/>
 
-    ${buildBrandHeaderSvg('ENTRADA 100% GRÁTIS')}
+    ${buildBrandHeaderSvg(rightBadge)}
 
-    <text x="540" y="232" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="900" fill="#FFE600" letter-spacing="1.2">ECONOMIZE TODO DIA!</text>
+    <text x="540" y="232" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="900" fill="#FFE600" letter-spacing="1.2">${escXml(headline)}</text>
 
     <!-- Painel inferior VIP posicionado exatamente onde os personagens apontam (y: 1255..1810) -->
     <rect x="64" y="1255" width="952" height="555" rx="44" fill="rgba(9,14,32,0.95)" stroke="#FFE600" stroke-width="5"/>
@@ -325,17 +337,21 @@ async function renderBuddySceneFinale(outPath) {
 async function buildBuddyDialogueCommercial() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'precosmart_buddy_'));
+  const promoEvent = getActivePromoEvent();
+  const is1212 = promoEvent.active && promoEvent.id === '12.12';
 
   try {
-    // 1. Coleta 3 ofertas reais variadas de hoje (2 Shopee alta comissão + 1 Amazon Prime / ML)
+    // 1. Coleta 3 ofertas reais variadas de hoje (priorizando maiores descontos reais sem erros/pegadinhas)
+    //    Meta ideal: 1 Shopee + 1 Mercado Livre + 1 Amazon Prime (ou 2 Shopee + 1 Amazon/ML)
     const deals = [];
+    const shpPool = [];
     if (isShopeeApiConfigured()) {
-      const rawShp = await fetchExtraCommissionOffers({ limit: 10, minCommissionRate: 0.08, minRating: 4.6, minSales: 25 });
+      const rawShp = await fetchExtraCommissionOffers({ limit: 12, minCommissionRate: 0.08, minRating: 4.6, minSales: 25 });
       for (const it of rawShp) {
-        if (deals.length >= 2) break;
-        const short = (await generateShopeeShortLink(it.productLink, ['precosmart', 'buddy'], { skipExpand: true })) || it.offerLink;
+        if (it.discPct > 85) continue;
+        const short = (await generateShopeeShortLink(it.productLink, ['precosmart', is1212 ? '1212' : 'buddy'], { skipExpand: true })) || it.offerLink;
         if (!short) continue;
-        deals.push({
+        shpPool.push({
           storeKey: 'shopee',
           storeName: 'Shopee',
           title: cleanProductTitle(it.title),
@@ -347,45 +363,54 @@ async function buildBuddyDialogueCommercial() {
         });
       }
     }
+    if (shpPool[0]) deals.push(shpPool[0]);
 
-    const rawAmz = await fetchLiveAmazonDeals({ limit: 5, maxFastTicket: 120 });
+    const rawMl = await fetchLiveMlDeals({ limit: 8, forceRefresh: true });
+    for (const m of rawMl) {
+      if (deals.length >= 2) break;
+      const sale = parsePriceBRL(m.priceCurrent) || 0;
+      const orig = parsePriceBRL(m.priceOld) || 0;
+      const disc = m.discountPercent || (orig > sale ? Math.round(((orig - sale) / orig) * 100) : 0);
+      // Bloqueia pegadinhas de preço/desconto irreal (>82% ou preço < R$ 20 no ML)
+      if (sale >= 20 && disc <= 82 && m.imageUrl && m.affiliateUrl) {
+        deals.push({
+          storeKey: 'ml',
+          storeName: 'Mercado Livre',
+          title: cleanProductTitle(m.title),
+          salePrice: sale,
+          origPrice: orig > sale ? orig : 0,
+          discPct: disc,
+          url: m.affiliateUrl,
+          imageUrl: m.imageUrl
+        });
+      }
+    }
+
+    const rawAmz = await fetchLiveAmazonDeals({ limit: 8, maxFastTicket: 160, forceRefresh: true });
     for (const a of rawAmz) {
       if (deals.length >= 3) break;
       const sale = parsePriceBRL(a.priceCurrent) || 0;
       const orig = parsePriceBRL(a.priceOld) || 0;
-      if (sale > 0 && a.imageUrl) {
+      const disc = a.discountPercent || (orig > sale ? Math.round(((orig - sale) / orig) * 100) : 0);
+      // Evita bebidas alcoólicas em propaganda aberta de Reels/TikTok
+      if (sale >= 18 && disc <= 82 && a.imageUrl && a.affiliateUrl && !/\b(vinho|malbec|cabernet|whisky|vodka|cerveja|gin|espumante)\b/i.test(a.title || '')) {
         deals.push({
           storeKey: 'amazon',
           storeName: 'Amazon Prime',
           title: cleanProductTitle(a.title),
           salePrice: sale,
           origPrice: orig > sale ? orig : 0,
-          discPct: a.discountPercent || (orig > sale ? Math.round(((orig - sale) / orig) * 100) : 0),
+          discPct: disc,
           url: a.affiliateUrl,
           imageUrl: a.imageUrl
         });
       }
     }
 
-    if (deals.length < 3) {
-      const rawMl = await fetchLiveMlDeals({ limit: 4 });
-      for (const m of rawMl) {
-        if (deals.length >= 3) break;
-        const sale = parsePriceBRL(m.priceCurrent) || 0;
-        const orig = parsePriceBRL(m.priceOld) || 0;
-        if (sale > 0 && m.imageUrl) {
-          deals.push({
-            storeKey: 'ml',
-            storeName: 'Mercado Livre',
-            title: cleanProductTitle(m.title),
-            salePrice: sale,
-            origPrice: orig > sale ? orig : 0,
-            discPct: m.discountPercent || 0,
-            url: m.affiliateUrl,
-            imageUrl: m.imageUrl
-          });
-        }
-      }
+    // Completa com a 2ª melhor da Shopee se ainda faltou alguma loja
+    for (const extra of shpPool.slice(1)) {
+      if (deals.length >= 3) break;
+      deals.push(extra);
     }
 
     if (deals.length < 3) {
@@ -394,75 +419,146 @@ async function buildBuddyDialogueCommercial() {
 
     const [d1, d2, d3] = deals;
 
+    const storePrep = (name) => (/mercado/i.test(String(name || '')) ? 'no' : 'na');
+
     // 2. Roteiro animado de diálogo entre dois amigos com nome genérico (Lucas + Smartinho)
-    const scriptScenes = [
-      {
-        id: 'c1_friend_shock',
-        speaker: 'friend',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+9%',
-        pitch: '-5Hz',
-        speech: 'Ô Smartinho, olha esse absurdo! Fui comprar na internet e tá tudo pela hora da morte!',
-        motion: 'shock'
-      },
-      {
-        id: 'c2_smartinho_tease',
-        speaker: 'smartinho',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+16%',
-        pitch: '+26Hz',
-        speech: 'Hahaha, calma aí, Lucas! Só paga preço cheio quem não tá no PreçoSmart! Olha o que eu acabei de achar hoje!',
-        motion: 'pan_right'
-      },
-      {
-        id: 'c3_deal1_smartinho',
-        speaker: 'smartinho',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+16%',
-        pitch: '+26Hz',
-        speech: `Primeiro: ${shortSpeechTitle(d1.title)} caiu pra apenas ${priceToSpeech(d1.salePrice)} na ${d1.storeName}!`,
-        motion: 'deal_steady',
-        deal: d1
-      },
-      {
-        id: 'c4_deal2_friend',
-        speaker: 'friend',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+10%',
-        pitch: '-4Hz',
-        speech: `Mentira! E olha esse ${shortSpeechTitle(d2.title)} saindo por ${priceToSpeech(d2.salePrice)}! Tá barato demais!`,
-        motion: 'deal_steady',
-        deal: d2
-      },
-      {
-        id: 'c5_deal3_smartinho',
-        speaker: 'smartinho',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+16%',
-        pitch: '+26Hz',
-        speech: `E ainda tem ${shortSpeechTitle(d3.title)} na ${d3.storeName} por só ${priceToSpeech(d3.salePrice)}!`,
-        motion: 'deal_steady',
-        deal: d3
-      },
-      {
-        id: 'c6_finale_friend',
-        speaker: 'friend',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+10%',
-        pitch: '-4Hz',
-        speech: 'Galera, não dá bobeira pagando caro não!',
-        motion: 'deal_steady'
-      },
-      {
-        id: 'c7_finale_smartinho',
-        speaker: 'smartinho',
-        voice: 'pt-BR-AntonioNeural',
-        rate: '+15%',
-        pitch: '+26Hz',
-        speech: 'Comenta QUERO aqui embaixo ou entra grátis no Grupo VIP PreçoSmart pelo link da bio! Corre!',
-        motion: 'deal_steady'
-      }
-    ];
+    const scriptScenes = is1212
+      ? [
+        {
+          id: 'c1_friend_shock',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+10%',
+          pitch: '-5Hz',
+          speech: 'Ô Smartinho, hoje é doze do doze! Me diz que tem desconto de verdade mesmo, ou é tudo metade do dobro?',
+          motion: 'shock'
+        },
+        {
+          id: 'c2_smartinho_tease',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: 'Hahaha, calma aí, Lucas! No PreçoSmart a gente só posta queda real! Olha os três descontões do doze do doze que eu acabei de achar!',
+          motion: 'pan_right'
+        },
+        {
+          id: 'c3_deal1_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: `Primeiro: ${shortSpeechTitle(d1.title)} despencou pra apenas ${priceToSpeech(d1.salePrice)} ${storePrep(d1.storeName)} ${d1.storeName}!`,
+          motion: 'deal_steady',
+          deal: d1
+        },
+        {
+          id: 'c4_deal2_friend',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+10%',
+          pitch: '-4Hz',
+          speech: `Mentira! E olha esse ${shortSpeechTitle(d2.title)} saindo por ${priceToSpeech(d2.salePrice)} ${storePrep(d2.storeName)} ${d2.storeName}! Tá barato demais!`,
+          motion: 'deal_steady',
+          deal: d2
+        },
+        {
+          id: 'c5_deal3_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: `E ainda tem ${shortSpeechTitle(d3.title)} ${storePrep(d3.storeName)} ${d3.storeName} por só ${priceToSpeech(d3.salePrice)}!`,
+          motion: 'deal_steady',
+          deal: d3
+        },
+        {
+          id: 'c6_finale_friend',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+10%',
+          pitch: '-4Hz',
+          speech: 'Galera, o doze do doze acaba rapidinho, não dá bobeira não!',
+          motion: 'deal_steady'
+        },
+        {
+          id: 'c7_finale_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+15%',
+          pitch: '+26Hz',
+          speech: 'Comenta QUERO aqui embaixo ou entra grátis no Grupo VIP PreçoSmart pelo link da bio! Corre!',
+          motion: 'deal_steady'
+        }
+      ]
+      : [
+        {
+          id: 'c1_friend_shock',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+9%',
+          pitch: '-5Hz',
+          speech: 'Ô Smartinho, olha esse absurdo! Fui comprar na internet e tá tudo pela hora da morte!',
+          motion: 'shock'
+        },
+        {
+          id: 'c2_smartinho_tease',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: 'Hahaha, calma aí, Lucas! Só paga preço cheio quem não tá no PreçoSmart! Olha o que eu acabei de achar hoje!',
+          motion: 'pan_right'
+        },
+        {
+          id: 'c3_deal1_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: `Primeiro: ${shortSpeechTitle(d1.title)} caiu pra apenas ${priceToSpeech(d1.salePrice)} na ${d1.storeName}!`,
+          motion: 'deal_steady',
+          deal: d1
+        },
+        {
+          id: 'c4_deal2_friend',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+10%',
+          pitch: '-4Hz',
+          speech: `Mentira! E olha esse ${shortSpeechTitle(d2.title)} saindo por ${priceToSpeech(d2.salePrice)}! Tá barato demais!`,
+          motion: 'deal_steady',
+          deal: d2
+        },
+        {
+          id: 'c5_deal3_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+16%',
+          pitch: '+26Hz',
+          speech: `E ainda tem ${shortSpeechTitle(d3.title)} na ${d3.storeName} por só ${priceToSpeech(d3.salePrice)}!`,
+          motion: 'deal_steady',
+          deal: d3
+        },
+        {
+          id: 'c6_finale_friend',
+          speaker: 'friend',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+10%',
+          pitch: '-4Hz',
+          speech: 'Galera, não dá bobeira pagando caro não!',
+          motion: 'deal_steady'
+        },
+        {
+          id: 'c7_finale_smartinho',
+          speaker: 'smartinho',
+          voice: 'pt-BR-AntonioNeural',
+          rate: '+15%',
+          pitch: '+26Hz',
+          speech: 'Comenta QUERO aqui embaixo ou entra grátis no Grupo VIP PreçoSmart pelo link da bio! Corre!',
+          motion: 'deal_steady'
+        }
+      ];
 
     // 3. Gera narrações neurais paralelas com vozes distintas por personagem
     const scenesCfgPath = path.join(tmpDir, 'scenes.json');
@@ -486,12 +582,12 @@ async function buildBuddyDialogueCommercial() {
     const imgPaths = {};
     const finaleImg = path.join(tmpDir, 'c_finale.png');
     await Promise.all([
-      renderBuddyScene1Shock(imgPaths.c1_friend_shock = path.join(tmpDir, 'c1_friend_shock.png')),
-      renderBuddyScene2Banter(imgPaths.c2_smartinho_tease = path.join(tmpDir, 'c2_smartinho_tease.png')),
-      renderBuddyDealScene(d1, prodBufs[0], 1, 3, imgPaths.c3_deal1_smartinho = path.join(tmpDir, 'c3_deal1_smartinho.png')),
-      renderBuddyDealScene(d2, prodBufs[1], 2, 3, imgPaths.c4_deal2_friend = path.join(tmpDir, 'c4_deal2_friend.png')),
-      renderBuddyDealScene(d3, prodBufs[2], 3, 3, imgPaths.c5_deal3_smartinho = path.join(tmpDir, 'c5_deal3_smartinho.png')),
-      renderBuddySceneFinale(finaleImg)
+      renderBuddyScene1Shock(imgPaths.c1_friend_shock = path.join(tmpDir, 'c1_friend_shock.png'), promoEvent),
+      renderBuddyScene2Banter(imgPaths.c2_smartinho_tease = path.join(tmpDir, 'c2_smartinho_tease.png'), promoEvent),
+      renderBuddyDealScene(d1, prodBufs[0], 1, 3, imgPaths.c3_deal1_smartinho = path.join(tmpDir, 'c3_deal1_smartinho.png'), promoEvent),
+      renderBuddyDealScene(d2, prodBufs[1], 2, 3, imgPaths.c4_deal2_friend = path.join(tmpDir, 'c4_deal2_friend.png'), promoEvent),
+      renderBuddyDealScene(d3, prodBufs[2], 3, 3, imgPaths.c5_deal3_smartinho = path.join(tmpDir, 'c5_deal3_smartinho.png'), promoEvent),
+      renderBuddySceneFinale(finaleImg, promoEvent)
     ]);
     imgPaths.c6_finale_friend = finaleImg;
     imgPaths.c7_finale_smartinho = finaleImg;
@@ -580,7 +676,10 @@ async function buildBuddyDialogueCommercial() {
     aFilters.push(`[${musicIdx}:a]afade=t=in:st=0:d=0.4,afade=t=out:st=${Math.max(0.5, totalDuration - 1.0).toFixed(2)}:d=1.0[bgm]`);
     aFilters.push(`[voice_mix][bgm]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[afinal]`);
 
-    const outMp4 = path.join(OUT_DIR, '05_Comercial_Animado_Amigos_e_Smartinho.mp4');
+    const mp4FileName = is1212
+      ? '06_Comercial_Animado_Especial_12_12_PrecoSmart.mp4'
+      : '05_Comercial_Animado_Amigos_e_Smartinho.mp4';
+    const outMp4 = path.join(OUT_DIR, mp4FileName);
     const filterComplex = [...vFilters, ...aFilters].join(';');
     const commonArgs = ['-y', ...inputs, '-filter_complex', filterComplex, '-map', `[${prevV}]`, '-map', '[afinal]'];
     const tailArgs = ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-t', String(totalDuration), '-movflags', '+faststart', outMp4];
@@ -616,24 +715,36 @@ async function buildBuddyDialogueCommercial() {
       ], { timeout: 180000 });
     }
 
+    const captionFileName = is1212
+      ? 'LEGENDA_COMERCIAL_ESPECIAL_12_12.txt'
+      : 'LEGENDA_COMERCIAL_AMIGOS_SMARTINHO.txt';
+
     const captionText = [
-      '=== COMERCIAL ANIMADO: 05_Comercial_Animado_Amigos_e_Smartinho.mp4 ===',
+      `=== COMERCIAL ANIMADO: ${mp4FileName} ===`,
       '',
       'LEGENDA PARA POSTAR NO REELS / TIKTOK / SHORTS:',
-      '😂🔥 Quando o amigo reclama que tá tudo caro na internet e o Smartinho dá uma aula de economia ao vivo! 🤖⚡',
+      is1212
+        ? '🔥🚨 ESPECIAL 12.12 — DESCONTO DE VERDADE OU METADE DO DOBRO? O Smartinho abriu o radar ao vivo e achou 3 quedas reais HOJE! 🤖⚡'
+        : '😂🔥 Quando o amigo reclama que tá tudo caro na internet e o Smartinho dá uma aula de economia ao vivo! 🤖⚡',
       '',
-      'Olha os 3 achados reais que o PreçoSmart separou HOJE:',
-      `1️⃣ ${d1.title} — ${fmtBRL(d1.salePrice)} (${d1.storeName})`,
-      `2️⃣ ${d2.title} — ${fmtBRL(d2.salePrice)} (${d2.storeName})`,
-      `3️⃣ ${d3.title} — ${fmtBRL(d3.salePrice)} (${d3.storeName})`,
+      is1212
+        ? 'Olha os 3 achados reais do 12.12 que o PreçoSmart separou HOJE:'
+        : 'Olha os 3 achados reais que o PreçoSmart separou HOJE:',
+      `1️⃣ ${d1.title} — ${fmtBRL(d1.salePrice)}${d1.discPct >= 5 ? ` (-${d1.discPct}% OFF)` : ''} (${d1.storeName})`,
+      `2️⃣ ${d2.title} — ${fmtBRL(d2.salePrice)}${d2.discPct >= 5 ? ` (-${d2.discPct}% OFF)` : ''} (${d2.storeName})`,
+      `3️⃣ ${d3.title} — ${fmtBRL(d3.salePrice)}${d3.discPct >= 5 ? ` (-${d3.discPct}% OFF)` : ''} (${d3.storeName})`,
       '',
       '💬 COMENTA "QUERO" AQUI EMBAIXO que enviamos todos os links oficiais + convite GRÁTIS pro Grupo VIP PreçoSmart no seu Direct! 👇',
       '',
       '📲 Link do Grupo VIP também na BIO!',
-      '#precosmart #achadinhos #achadinhosshopee #amazonbrasil #mercadolivre #promocoes #ofertasdodia #economizar',
+      is1212
+        ? '#1212 #shopee1212 #mercadolivre1212 #precosmart #achadinhos #achadinhosshopee #amazonbrasil #mercadolivre #promocoes #ofertasdodia #economizar'
+        : '#precosmart #achadinhos #achadinhosshopee #amazonbrasil #mercadolivre #promocoes #ofertasdodia #economizar',
       '',
       '=== RESPOSTA PRONTA PRO DIRECT (QUEM COMENTAR "QUERO") ===',
-      'Oi! Tudo certo? Aqui é a equipe do PreçoSmart! 🤖🔥 Os links oficiais dos achados do vídeo estão aqui:',
+      is1212
+        ? 'Oi! 🔥 Tudo certo? Aqui é a equipe do PreçoSmart! Os links oficiais dos achados do 12.12 do vídeo estão aqui:'
+        : 'Oi! Tudo certo? Aqui é a equipe do PreçoSmart! 🤖🔥 Os links oficiais dos achados do vídeo estão aqui:',
       '',
       `*1. ${d1.title}* (${fmtBRL(d1.salePrice)})`,
       `🔗 ${d1.url}`,
@@ -644,11 +755,11 @@ async function buildBuddyDialogueCommercial() {
       `*3. ${d3.title}* (${fmtBRL(d3.salePrice)})`,
       `🔗 ${d3.url}`,
       '',
-      '🎁 Entre GRÁTIS no nosso Grupo VIP do WhatsApp pra receber antes do preço subir:',
+      '🎁 Entre GRÁTIS no nosso Grupo VIP do WhatsApp pra receber as quedas do 12.12 antes do preço subir:',
       `👉 ${GROUP_LINK}`
     ].join('\n');
 
-    const captionPath = path.join(OUT_DIR, 'LEGENDA_COMERCIAL_AMIGOS_SMARTINHO.txt');
+    const captionPath = path.join(OUT_DIR, captionFileName);
     fs.writeFileSync(captionPath, captionText, 'utf8');
 
     const sizeMB = Number((fs.statSync(outMp4).size / (1024 * 1024)).toFixed(2));
