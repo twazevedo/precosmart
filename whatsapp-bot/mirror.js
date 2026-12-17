@@ -14,6 +14,7 @@ const {
   normalizeShopeeOriginUrl,
   generateShortLink: generateShopeeShortLink
 } = require('./shopeeApi');
+const { buildTerabyteAffiliateUrl } = require('./terabyteCatalog');
 const LRUCache = require('./lruCache');
 
 const urlRegex = /(https?:\/\/[^\s<>]+)/g;
@@ -262,6 +263,7 @@ function isSupportedStore(lowLong) {
     s.includes('shopee.') || s.includes('shope.ee') || s.includes('shp.ee') ||
     s.includes('magazinevoce.') || s.includes('magazineluiza.') || s.includes('influenciadormagalu.') || s.includes('maga.lu') ||
     s.includes('boticario.com') || s.includes('eudora.com') || s.includes('quemdisseberenice.com') || s.includes('ouiparis.com') ||
+    s.includes('terabyteshop.com') ||
     s.includes('casasbahia.') || s.includes('awin1.com') || s.includes('tidd.ly')
   ) {
     return true;
@@ -513,6 +515,11 @@ async function replaceAffiliateTags(longUrl, productKeyword, depth = 0) {
       return `https://${brandHost}/redirect/${botId}/?origin=boticario&utm_source=portal_bot&utm_medium=precosmart`;
     }
 
+    // 5.5 TerabyteShop (Programa de Parceiros: ?p=2043261&tag=precosterabyte ou &p=... em Monte seu PC; reutiliza &pl= do catálogo)
+    if (host.includes('terabyteshop.com')) {
+      return buildTerabyteAffiliateUrl(cleanInputUrl);
+    }
+
     // 6. Anunciantes AWIN gerenciados centralmente em config/stores.json
     const awinAffid = process.env.AFFILIATE_AWIN || AFFILIATE.awin || '3077915';
     const merchants = getAwinMerchants();
@@ -590,7 +597,8 @@ async function processMessageText(text) {
     const isDirectFinal = url.includes('amazon.com.br/dp/') ||
                           url.includes('produto.mercadolivre.com.br/MLB') ||
                           url.includes('mercadolivre.com.br/p/MLB') ||
-                          url.includes('shopee.com.br/product/');
+                          url.includes('shopee.com.br/product/') ||
+                          url.includes('terabyteshop.com.br/produto/');
 
     if (!isDirectFinal) {
       longUrl = await expandUrl(url);
@@ -627,6 +635,7 @@ async function processMessageText(text) {
   const badge = detectUrgencyBadge(finalCleanText);
   const isMagalu = finalCleanText.includes('magazinevoce.com.br') || finalCleanText.includes('magazineluiza.com.br');
   const isBoticario = finalCleanText.includes('boticario.com') || finalCleanText.includes('eudora.com') || finalCleanText.includes('quemdisseberenice.com') || finalCleanText.includes('ouiparis.com');
+  const isTerabyte = finalCleanText.includes('terabyteshop.com');
   const detectedPrice = extractPriceFromText(finalCleanText);
   let dealBadge = '';
   if (detectedPrice) {
@@ -642,6 +651,8 @@ async function processMessageText(text) {
     footer = `\n\n💙 *Divulgador Autorizado Magazine Luiza* 💙\n🔒 *Compra 100% Segura e Garantida pelo Magalu*\n🚚 *Entrega Rápida ou Retire Grátis na Loja*\n🎟️ *Vitrine de Cupons:* https://especiais.magazineluiza.com.br/magazinevoce/cupons/?showcase=${magaluSlug}`;
   } else if (isBoticario) {
     footer = '\n\n🌸 *Consultor Autorizado Grupo Boticário* 🌸\n🔒 *Produtos 100% Originais Direto da Marca*\n✨ *Compre Online e Receba em Casa*';
+  } else if (isTerabyte) {
+    footer = '\n\n🧡 *Parceiro TerabyteShop • PreçoSmart*';
   }
 
   return badge + finalCleanText.trim() + dealBadge + footer;
@@ -682,6 +693,10 @@ function extractCanonicalId(rawUrl) {
   // KaBuM! Produto ID
   const kabumMatch = url.match(/kabum\.com\.br\/produto\/(\d+)/i);
   if (kabumMatch) return 'kabum_' + kabumMatch[1];
+
+  // TerabyteShop Produto ID
+  const teraMatch = url.match(/terabyteshop\.com(?:\.br)?\/produto\/(\d+)/i);
+  if (teraMatch) return 'tera_' + teraMatch[1];
 
   // Magalu SKU
   const magMatch = url.match(/magazin(?:eluiza|evoce)\.com\.br\/.*\/p\/([0-9a-z]+)/i) || url.match(/\/p\/([0-9a-z]+)(?:\/|$)/i);
@@ -729,6 +744,9 @@ function upgradeToHdImage(url) {
   }
   if (hd.includes('magazineluiza.com.br') || hd.includes('magalu.com')) {
     hd = hd.replace(/\/\d+x\d+\//g, '/800x800/');
+  }
+  if (hd.includes('img.terabyteshop.com.br/produto/m/')) {
+    hd = hd.replace('/produto/m/', '/produto/g/');
   }
 
   return hd;

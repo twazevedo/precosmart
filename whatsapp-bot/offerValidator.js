@@ -132,6 +132,15 @@ function verifyAffiliateUrl(rawUrl, env = process.env) {
     return { ok: true };
   }
 
+  // TerabyteShop (exige exatamente o código de parceiro oficial ?p=2043261 / &p=2043261)
+  if (host.includes('terabyteshop.')) {
+    const teraId = String(env.AFFILIATE_TERABYTE || AFFILIATE.terabyte || '2043261').trim();
+    if ((parsed.searchParams.get('p') || '').trim() !== teraId) {
+      return { ok: false, reason: 'missing_affiliate_tag:terabyte' };
+    }
+    return { ok: true };
+  }
+
   return { ok: true };
 }
 

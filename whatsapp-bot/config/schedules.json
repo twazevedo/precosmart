@@ -24,7 +24,7 @@
     "voucherCooldownDays": 7,
     "brandShareCap": 0.14,
     "recentBrandsBlock": 2,
-    "catalogTurns": ["shopee", "ml", "shopee", "amazon", "awin", "shopee", "ml", "amazon", "awin", "magalu"],
+    "catalogTurns": ["shopee", "ml", "terabyte", "shopee", "amazon", "awin", "shopee", "ml", "terabyte", "amazon", "awin", "magalu"],
     "brandCommissionWeights": {
       "amazon": 2.6,
       "ml": 2.5,
@@ -36,6 +36,7 @@
       "puma": 2.0,
       "giuliana": 1.9,
       "stanley": 1.9,
+      "terabyte": 1.8,
       "hope": 1.8,
       "clovis": 1.8,
       "kabum": 1.6,

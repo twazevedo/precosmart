@@ -72,6 +72,14 @@ const {
 } = require('./formatter');
 const { generateDailyInstagramPack } = require('./instagramPack');
 const { getAllTikTokProducts, addTikTokProduct, removeTikTokProduct, getNextTikTokProduct } = require('./tiktokCatalog');
+const {
+  getSpecificTerabyteDeal,
+  searchTerabyteCatalog,
+  getTerabyteCatalogStats,
+  buildTerabyteAffiliateUrl,
+  findTerabyteProductByUrl,
+  buildTerabyteOfferMessage
+} = require('./terabyteCatalog');
 const { getAllAlerts, checkMatchingAlerts, countTotalAlerts, initAlerts } = require('./alerts');
 const { recordClick, getAnalyticsSummary, initAnalytics } = require('./analytics');
 const { fetchCuratedDeals } = require('./crawler');
@@ -111,6 +119,7 @@ const {
   isSafePublicUrlAsync,
   processMessageText,
   replaceAffiliateTags,
+  expandUrl,
   extractProductKeyword,
   extractCanonicalId,
   fetchOgImage,
@@ -1022,6 +1031,46 @@ app.post('/api/pechinchou/run', requireApiAuth, async (req, res) => {
   }
 });
 
+app.get('/api/terabyte/status', requireApiAuth, (req, res) => {
+  try {
+    res.json({ ok: true, ...getTerabyteCatalogStats() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/terabyte/post-next', requireApiAuth, (req, res) => {
+  try {
+    const category = String(req.body?.category || req.query?.category || '').trim() || null;
+    const query = String(req.body?.query || req.query?.query || '').trim() || null;
+    const deal = query
+      ? (searchTerabyteCatalog(query, 1)[0] || null)
+      : getSpecificTerabyteDeal(category);
+    if (!deal || !deal.text) {
+      return res.status(404).json({ ok: false, error: 'Nenhuma oferta Terabyte encontrada.' });
+    }
+    const enq = dispatchQueue.enqueue({
+      type: deal.imageUrl ? 'image' : 'text',
+      imageUrl: deal.imageUrl || null,
+      text: deal.text,
+      title: deal.title,
+      store: deal.store || 'TerabyteShop',
+      url: deal.url,
+      canonicalIds: [deal.id, extractCanonicalId(deal.rawUrl)].filter(Boolean),
+      keyword: deal.title,
+      source: 'API_TERABYTE',
+      force: true
+    }, { priority: true, bypassLimit: true });
+    if (!enq.accepted) {
+      return res.status(409).json({ ok: false, reason: enq.reason });
+    }
+    logEntry('TERABYTE', `Oferta Terabyte enfileirada via API: ${deal.title}`);
+    res.json({ ok: true, deal: { id: deal.id, title: deal.title, category: deal.category, price: deal.price, url: deal.url } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/qr', requireApiAuth, (req, res) => {
   if (isConnected)    return res.json({ status: 'connected', qr: null });
   if (!qrCodeDataUrl) return res.json({ status: 'waiting',   qr: null });
@@ -1337,6 +1386,13 @@ async function pickNextMultiCatalogCandidate() {
     try {
       const amz = await getSpecificAmazonDeal();
       if (amz) return amz;
+    } catch (_) {}
+  }
+
+  if (slot === 'terabyte') {
+    try {
+      const tera = getSpecificTerabyteDeal();
+      if (tera) return tera;
     } catch (_) {}
   }
 
@@ -2473,9 +2529,24 @@ function setupCronJobs() {
     notifyAdmin('DAILY_REPORT', `Resumo diário enfileirado! Cliques: ${stats.totalClicks} | Links ativos: ${stats.totalLinks}`).catch(() => {});
   });
 
-  // 22:00 — Gamers e Hardware (AGORA respeita isAutoPilotActive e modo noturno!)
+  // 22:00 — Gamers e Hardware (prioriza TerabyteShop com fallback para catálogo gamer)
   addCron(crons.nightGamers || '0 22 * * *', () => {
     if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    const teraDeal = getSpecificTerabyteDeal();
+    if (teraDeal && teraDeal.text) {
+      dispatchQueue.enqueue({
+        type: teraDeal.imageUrl ? 'image' : 'text',
+        imageUrl: teraDeal.imageUrl || null,
+        text: teraDeal.text,
+        title: teraDeal.title,
+        store: teraDeal.store || 'TerabyteShop',
+        url: teraDeal.url,
+        canonicalIds: [teraDeal.id, extractCanonicalId(teraDeal.rawUrl)].filter(Boolean),
+        keyword: teraDeal.title,
+        source: 'CRON_22h_TERABYTE'
+      });
+      return;
+    }
     const [top] = getTopDeals(1);
     if (top && top.discPct >= 15) {
       enqueueProductOffer(top, buildFlashSaleMessage(top), { source: 'CRON_22h_FLASH' });
@@ -3151,6 +3222,132 @@ async function handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text) {
   }
 }
 
+async function handleOwnerTerabyteCommand(sock, msg, remoteJid, text) {
+  const cmdId = msg?.key?.id || `${remoteJid}:${text}:${Math.floor(Date.now() / 5000)}`;
+  if (processedCommandIds.has(cmdId)) return;
+  processedCommandIds.set(cmdId, true);
+
+  const reply = async (body) => {
+    try {
+      await sock.sendMessage(remoteJid, { text: body }, { quoted: msg });
+    } catch (e) {
+      logEntry('WARN', `Falha ao responder comando Terabyte: ${e.message}`);
+    }
+  };
+
+  try {
+    const trimmed = String(text || '').trim();
+    const argStr = trimmed.replace(/^\/(?:terabyte|tera)\b/i, '').trim();
+
+    if (/^(?:ajuda|help|\?)$/i.test(argStr)) {
+      const st = getTerabyteCatalogStats();
+      await reply(
+        `🧡 *COMANDOS ADMIN — TERABYTESHOP*\n` +
+        `_(Código \`p=${st.partnerId}\` • Etiqueta \`${st.partnerTag}\` • ${st.totalProducts} links individuais)_\n\n` +
+        `• \`/terabyte\` — Prévia da próxima oferta da rotação\n` +
+        `• \`/terabyte postar\` — Dispara a próxima oferta no Grupo VIP\n` +
+        `• \`/terabyte <termo>\` — Busca nos ${st.totalProducts} produtos (ex.: \`/terabyte cadeira\`, \`/terabyte rtx\`)\n` +
+        `• \`/terabyte postar <termo>\` — Busca e já dispara o #1 no Grupo VIP\n` +
+        `• \`/terabyte <link>\` — Converte qualquer link Terabyte (inclusive Monte seu PC) com seu \`?p=${st.partnerId}&tag=${st.partnerTag}\`\n` +
+        `• \`/terabyte status\` — Estatísticas do catálogo e rotação`
+      );
+      return;
+    }
+
+    if (/^status$/i.test(argStr)) {
+      const st = getTerabyteCatalogStats();
+      const catLines = Object.entries(st.categories || {}).map(([k, v]) => `  • ${k}: ${v}`).join('\n');
+      await reply(
+        `🧡 *STATUS TERABYTESHOP — PREÇOSMART*\n\n` +
+        `🔑 Código parceiro: \`p=${st.partnerId}\`\n` +
+        `🏷️ Etiqueta ativa: \`${st.partnerTag}\`\n` +
+        `📦 Produtos no catálogo: *${st.totalProducts}* (${st.totalWithLinkId} com \`&pl=\` individual)\n` +
+        `⭐ Marcas próprias Terabyte: *${st.ownBrandCount}*\n` +
+        `🔄 Posição atual da rotação: #${st.cursor + 1}/${st.totalProducts}\n\n` +
+        `📂 *Categorias:*\n${catLines}`
+      );
+      return;
+    }
+
+    const urlMatch = argStr.match(/https?:\/\/[^\s<>]+/i);
+    if (urlMatch) {
+      const rawUrl = urlMatch[0];
+      const expanded = /terabyteshop\.com/i.test(rawUrl) ? rawUrl : await expandUrl(rawUrl);
+      const converted = buildTerabyteAffiliateUrl(expanded);
+      if (!converted) {
+        await reply('⚠️ Envie um link válido da Terabyte (`terabyteshop.com.br`).');
+        return;
+      }
+      const saved = findTerabyteProductByUrl(expanded);
+      if (saved) {
+        await reply(`🧡 *LINK TERABYTE ENCONTRADO NO CATÁLOGO (COM \`&pl=${saved.pl}\`)*\n\n${buildTerabyteOfferMessage(saved)}`);
+      } else {
+        await reply(`✅ *Link Parceiro Terabyte Gerado:*\n\n🔗 ${converted}`);
+      }
+      logEntry('ADMIN_CMD', 'Comando /terabyte <url> convertido');
+      return;
+    }
+
+    const postMatch = argStr.match(/^(?:postar|lan[cç]ar|disparar)(?:\s+(.+))?$/i);
+    if (postMatch) {
+      if (getTargetJids().length === 0) {
+        await reply('⚠️ Nenhum grupo VIP configurado.');
+        return;
+      }
+      const query = (postMatch[1] || '').trim();
+      const deal = query
+        ? (searchTerabyteCatalog(query, 1)[0] || getSpecificTerabyteDeal(query))
+        : getSpecificTerabyteDeal();
+      if (!deal || !deal.text) {
+        await reply(query ? `⚠️ Nenhum produto Terabyte encontrado para "${query}".` : '⚠️ Nenhuma oferta Terabyte disponível.');
+        return;
+      }
+      const enq = dispatchQueue.enqueue({
+        type: deal.imageUrl ? 'image' : 'text',
+        imageUrl: deal.imageUrl || null,
+        text: deal.text,
+        title: deal.title,
+        store: deal.store || 'TerabyteShop',
+        url: deal.url,
+        canonicalIds: [deal.id, extractCanonicalId(deal.rawUrl)].filter(Boolean),
+        keyword: deal.title,
+        source: 'ADMIN_CMD_TERABYTE',
+        force: true
+      }, { priority: true, bypassLimit: true });
+      if (!enq.accepted) {
+        await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+        return;
+      }
+      await reply(`✅ *Oferta Terabyte enfileirada no Grupo VIP!*\n\n🛒 *${deal.title}*\n${deal.price ? `💥 Preço: *${deal.price}*\n` : ''}🔗 ${deal.url}`);
+      logEntry('ADMIN_CMD', `Comando /terabyte postar enfileirou: ${deal.title}`);
+      return;
+    }
+
+    if (argStr) {
+      const results = searchTerabyteCatalog(argStr, 3);
+      if (results.length === 0) {
+        await reply(`⚠️ Nenhum produto encontrado no catálogo Terabyte para "${argStr}".`);
+        return;
+      }
+      const list = results.map((d, i) =>
+        `*${i + 1}. ${d.title}*\n📂 ${d.category} • 💥 *${d.price || 'Ver site'}*${d.discountPercent ? ` (-${d.discountPercent}% OFF)` : ''}\n🔗 ${d.url}`
+      ).join('\n\n');
+      await reply(`🔎 *TOP TERABYTE PARA "${argStr.toUpperCase()}"*\n_Envie \`/terabyte postar ${argStr}\` para disparar o #1 no Grupo VIP._\n\n${list}`);
+      return;
+    }
+
+    const deal = getSpecificTerabyteDeal();
+    if (!deal || !deal.text) {
+      await reply('⚠️ Nenhuma oferta Terabyte disponível agora.');
+      return;
+    }
+    await reply(`🧡 *PRÉVIA TERABYTESHOP*\n_Envie \`/terabyte postar\` para disparar no Grupo VIP._\n\n${deal.text}`);
+  } catch (err) {
+    logEntry('ERROR', `Erro em comando admin /terabyte: ${err.message}`);
+    await reply(`❌ Erro ao processar /terabyte: ${err.message}`);
+  }
+}
+
 async function handleOwnerGrowthCommand(sock, msg, remoteJid, text) {
   const cmdId = msg?.key?.id || `${remoteJid}:${text}:${Math.floor(Date.now() / 5000)}`;
   if (processedCommandIds.has(cmdId)) return;
@@ -3249,6 +3446,10 @@ async function handleIncomingMessage(sock, msg) {
     }
     if (/^\/(?:ml|buscarml|mlflash|mlstatus|1212|promo1212|amazon)(?:\s|$)/i.test(text)) {
       await handleOwnerMlOrAmazonCommand(sock, msg, remoteJid, text);
+      return;
+    }
+    if (/^\/(?:terabyte|tera)(?:\s|$)/i.test(text)) {
+      await handleOwnerTerabyteCommand(sock, msg, remoteJid, text);
       return;
     }
     if (/^\/(?:enquete|convite|insta)(?:\s|$)/i.test(text)) {

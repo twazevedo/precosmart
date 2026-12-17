@@ -20,6 +20,8 @@ const DEFAULTS = {
   AFFILIATE_MAGALU: 'precosmartvip',
   AFFILIATE_AWIN: '3077915',
   AFFILIATE_BOTICARIO: '27065696',
+  AFFILIATE_TERABYTE: '2043261',
+  AFFILIATE_TERABYTE_TAG: 'precosterabyte',
   // ⚠️ SEGREDOS: defina APENAS nas variáveis de ambiente (.env ou painel de hospedagem)
   AWIN_API_TOKEN: '',
   AWIN_FEED_API_KEY: '',

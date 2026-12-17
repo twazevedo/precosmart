@@ -12,8 +12,10 @@ const AFFILIATE = {
   ml:         process.env.AFFILIATE_ML     || 'azs5603820',
   mlTool:     process.env.AFFILIATE_ML_TOOL || '12773754',
   magalu:     process.env.AFFILIATE_MAGALU  || 'precosmartvip',
-  boticario:  process.env.AFFILIATE_BOTICARIO || '27065696',
-  awin:       process.env.AFFILIATE_AWIN || process.env.AWIN_PUBLISHER_ID || '3077915'
+  boticario:   process.env.AFFILIATE_BOTICARIO || '27065696',
+  awin:        process.env.AFFILIATE_AWIN || process.env.AWIN_PUBLISHER_ID || '3077915',
+  terabyte:    process.env.AFFILIATE_TERABYTE || '2043261',
+  terabyteTag: process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte'
 };
 
 const magTag = (process.env.AFFILIATE_MAGALU || 'PRECOSMARTVIP').toUpperCase();

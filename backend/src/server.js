@@ -205,6 +205,25 @@ function decorateAffiliateUrl(rawUrl) {
   const shpTag = process.env.AFFILIATE_SHOPEE || '18361251220';
   const meliWord = process.env.AFFILIATE_ML || 'azs5603820';
   const meliTool = process.env.AFFILIATE_ML_TOOL || '12773754';
+  const teraId = process.env.AFFILIATE_TERABYTE || '2043261';
+  const teraTag = process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte';
+
+  if (finalUrl.includes('terabyteshop.com') && teraId) {
+    try {
+      const u = new URL(finalUrl);
+      const currentP = u.searchParams.get('p');
+      if (currentP !== teraId) {
+        u.searchParams.delete('pl');
+        u.searchParams.set('p', teraId);
+        if (teraTag) u.searchParams.set('tag', teraTag);
+      } else if (teraTag && !u.searchParams.get('tag')) {
+        u.searchParams.set('tag', teraTag);
+      }
+      return u.toString();
+    } catch (_) {
+      return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'p=' + teraId + (teraTag ? '&tag=' + teraTag : '');
+    }
+  }
 
   if (finalUrl.includes('amazon.com.br') && amzTag && !finalUrl.includes('tag=')) {
     return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'tag=' + amzTag;

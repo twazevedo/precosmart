@@ -13,7 +13,7 @@ const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require
 const { shortenUrl } = require('./linkShortener');
 const { getPechinchouStoreSlugs, getActivePromoEvent } = require('./configLoader');
 
-const HOT_1212_STORES_RX = /(?:shopee|mercado\s*livre|amazon|aliexpress|magalu|magazine\s*luiza|kabum|nike|puma|stanley|olympikus)/i;
+const HOT_1212_STORES_RX = /(?:shopee|mercado\s*livre|amazon|aliexpress|magalu|magazine\s*luiza|kabum|terabyte|nike|puma|stanley|olympikus)/i;
 
 /**
  * Pontua prioridade de uma oferta ao vivo com foco em MAIORES DESCONTOS REAIS + CUPONS + lojas 12.12.
@@ -154,7 +154,7 @@ async function formatSinglePromo(p, storeOverride) {
 
   const productCanonicalId = extractCanonicalId(cleanUrl) || extractCanonicalId(affiliateUrl);
 
-  if (affiliateUrl.length > 80 && !affiliateUrl.includes('amazon.com.br/dp/')) {
+  if (affiliateUrl.length > 80 && !affiliateUrl.includes('amazon.com.br/dp/') && !affiliateUrl.includes('terabyteshop.com')) {
     try {
       const short = await shortenUrl(affiliateUrl);
       if (short) affiliateUrl = short;
