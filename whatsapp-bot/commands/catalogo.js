@@ -3,6 +3,9 @@
  */
 'use strict';
 
+const axios = require('axios');
+const { standardizeWhatsAppImage } = require('../imageStandardizer');
+
 const BOT_ID = process.env.AFFILIATE_BOTICARIO || '27065696';
 
 module.exports = {
@@ -28,10 +31,19 @@ module.exports = {
     const coverUrl = 'https://meucatalogodigitalresources.grupoboticario.digital/assets/images/og-image-catalogo.jpg';
 
     try {
-      await replyToUser({
-        image: { url: coverUrl },
-        caption: text
-      });
+      let stdCover = null;
+      try {
+        const res = await axios.get(coverUrl, { responseType: 'arraybuffer', timeout: 8000, maxContentLength: 8 * 1024 * 1024 });
+        if (res.status === 200 && res.data) {
+          stdCover = await standardizeWhatsAppImage(Buffer.from(res.data));
+        }
+      } catch (_) {}
+
+      await replyToUser(
+        stdCover
+          ? { image: stdCover, mimetype: 'image/jpeg', caption: text }
+          : { image: { url: coverUrl }, caption: text }
+      );
     } catch (e) {
       await replyToUser({ text });
     }

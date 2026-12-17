@@ -5,8 +5,10 @@
  */
 'use strict';
 
+const axios = require('axios');
 const { fetchAllGarimpeirosDeals } = require('../garimpeirosCrawler');
-const { processMessageText } = require('../mirror');
+const { standardizeWhatsAppImage } = require('../imageStandardizer');
+const { isSafePublicUrlAsync } = require('../mirror');
 
 module.exports = {
   name: '!garimpar',
@@ -26,12 +28,22 @@ module.exports = {
       const targetJid = process.env.WA_GROUP_JID || groupJid;
       let postedCount = 0;
 
-      // Dispara as primeiras 5 melhores ofertas imediatamente com imagens
+      // Dispara as primeiras 5 melhores ofertas imediatamente com imagens padronizadas (800×800)
       for (const deal of deals.slice(0, 5)) {
         try {
-          if (deal.imageUrl) {
+          let stdImg = null;
+          if (deal.imageUrl && (await isSafePublicUrlAsync(deal.imageUrl))) {
+            try {
+              const res = await axios.get(deal.imageUrl, { responseType: 'arraybuffer', timeout: 8000, maxContentLength: 8 * 1024 * 1024 });
+              if (res.status === 200 && res.data) {
+                stdImg = await standardizeWhatsAppImage(Buffer.from(res.data));
+              }
+            } catch (_) {}
+          }
+          if (stdImg) {
             await waSocket.sendMessage(targetJid, {
-              image: { url: deal.imageUrl },
+              image: stdImg,
+              mimetype: 'image/jpeg',
               caption: deal.formattedText
             });
           } else {

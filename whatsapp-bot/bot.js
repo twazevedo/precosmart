@@ -143,6 +143,7 @@ const { LRUCache } = require('./lruCache');
 const DispatchQueue = require('./dispatchQueue');
 const { defaultDedupStore } = require('./dedupStore');
 const { loadSchedulesConfig, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
+const { standardizeWhatsAppImage } = require('./imageStandardizer');
 
 let sharp = null;
 try {
@@ -317,14 +318,12 @@ async function prepareWhatsAppImage(source) {
       return null;
     }
 
-    if (sharp) {
-      return await sharp(buf)
-        .flatten({ background: '#ffffff' })
-        .jpeg({ quality: 85, chromaSubsampling: '4:2:0' })
-        .toBuffer();
+    const standardized = await standardizeWhatsAppImage(buf);
+    if (!standardized) {
+      logEntry('WARN', 'Imagem descartada pela padronização visual (dimensões minúsculas ou banner extremo).');
+      return null;
     }
-
-    return buf;
+    return standardized;
   } catch (err) {
     logEntry('WARN', `Falha ao processar imagem para WhatsApp: ${err.message}`);
     return null;
