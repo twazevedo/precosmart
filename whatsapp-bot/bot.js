@@ -143,8 +143,13 @@ const { LRUCache } = require('./lruCache');
 const DispatchQueue = require('./dispatchQueue');
 const { defaultDedupStore } = require('./dedupStore');
 const { loadSchedulesConfig, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
-const { standardizeWhatsAppImage, extractDiscountFromText } = require('./imageStandardizer');
+const { standardizeWhatsAppImage, extractDiscountFromText, isFlashBugOffer } = require('./imageStandardizer');
 const { buildShopeeCategoriesShowcaseMessage, getAllShopeeCategories } = require('./shopeeCategories');
+const { searchMultiStoreOffers, formatInstantSearchReply, checkSearchCooldown } = require('./instantSearch');
+const { generateTerabyteKitDeal } = require('./kitBuilder');
+const { buildVoucherBulletinMessage } = require('./voucherBulletin');
+const { mirrorToTelegram, isTelegramMirrorConfigured } = require('./telegramMirror');
+const { generateTerabyteReelsVideo } = require('./terabyteReelsFactory');
 
 let sharp = null;
 try {
@@ -279,6 +284,7 @@ function buildDailyOwnerReportText() {
     `  • Imagens 800×800 + Selo % OFF: ✅ Ativo\n` +
     `  • TerabyteShop: ${teraSt.totalProducts} links (cursor #${teraSt.cursor + 1})\n` +
     `  • Shopee Categorias (3%): ${getAllShopeeCategories().length} departamentos ativos\n` +
+    `  • Canal Telegram Espelho: ${isTelegramMirrorConfigured() ? '✅ Ativo' : '⚪ Aguardando TELEGRAM_BOT_TOKEN'}\n` +
     `  • Mercado Livre API: ${mlSt.hasClientToken || mlSt.userTokenValid ? '✅ Ativa' : '⏳ Aguardando token'}`
   );
 }
@@ -472,11 +478,18 @@ async function executeQueuedDelivery(item) {
     return { delivered: 0, reason: 'no_target_group' };
   }
 
-  // 4. Preparação de mídia HD padronizada (800×800 + selo % OFF + marca PreçoSmart)
+  // 4. Preparação de mídia HD padronizada (800×800 + selo % OFF + MENOR PREÇO + marca PreçoSmart)
   const detectedDiscount = item.discountPercent ?? extractDiscountFromText(rawText);
-  const imgOpts = { discountPercent: detectedDiscount };
+  const flashBug = isFlashBugOffer({
+    discountPercent: detectedDiscount,
+    text: rawText,
+    isAllTimeLow: Boolean(item.isAllTimeLow)
+  });
+  const imgOpts = { discountPercent: detectedDiscount, isFlashBug: flashBug };
   let imgPayload = null;
-  if (item.buffer && item.type !== 'video') {
+  if (item.skipStandardizeImage && Buffer.isBuffer(item.buffer) && item.type !== 'video') {
+    imgPayload = item.buffer;
+  } else if (item.buffer && item.type !== 'video') {
     imgPayload = await prepareWhatsAppImage(item.buffer, imgOpts);
   } else if (item.imageUrl) {
     const hdUrl = upgradeToHdImage(item.imageUrl) || item.imageUrl;
@@ -538,6 +551,17 @@ async function executeQueuedDelivery(item) {
       defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
     }
     logEntry('SENT', `[${item.source || 'QUEUE'}] Oferta entregue em ${deliveredCount} grupo(s): ${item.title || keyword || 'Oferta'} | Fila restante: ${dispatchQueue.length}`);
+
+    // Espelhamento assíncrono opcional para Canal Público do Telegram (se configurado no .env)
+    if (isTelegramMirrorConfigured() && item.type !== 'video') {
+      mirrorToTelegram({ text: finalText, imageBuffer: imgPayload })
+        .then((tgRes) => {
+          if (tgRes && tgRes.ok) {
+            logEntry('TELEGRAM', `Espelhado no Canal Telegram (${tgRes.mode}): ${item.title || keyword || 'Oferta'}`);
+          }
+        })
+        .catch(() => {});
+    }
 
     try {
       const matchedAlerts = checkMatchingAlerts(finalText);
@@ -1608,16 +1632,20 @@ async function autoUpdatePechinchouDeals(options = {}) {
         seenPechinchouIds = new Set(arr.slice(arr.length - 300));
       }
 
+      const isBugDeal = isFlashBugOffer({ discountPercent: d.discountPercent, text: d.formattedText });
       const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
         text: d.formattedText,
-        canonicalIds: d.canonicalId ? [d.canonicalId] : [],
+        canonicalIds: d.canonicalIds || (d.canonicalId ? [d.canonicalId] : []),
         title: d.title,
+        store: d.store || 'Pechinchou',
+        discountPercent: d.discountPercent || null,
+        isAllTimeLow: isBugDeal,
         keyword: d.title,
         source: 'pechinchou',
         force
-      });
+      }, { priority: force || isBugDeal });
       if (r.accepted) newCount++;
     }
 
@@ -2486,6 +2514,25 @@ function setupCronJobs() {
     });
   });
 
+  // 08:00 — Geração automática diária do Reels Top 3 Terabyte (NVENC) na pasta marketing/
+  addCron(crons.dailyMarketingPack || '0 8 * * *', async () => {
+    if (String(process.env.ENABLE_DAILY_CONTENT_CRON || 'false').toLowerCase() !== 'true') return;
+    try {
+      const res = await generateTerabyteReelsVideo();
+      if (res && res.ok) {
+        logEntry('MARKETING', `🎬 Reels diário Terabyte renderizado (${res.video.encoder}, ${res.video.durationSec}s): ${res.video.path}`);
+        await sendOwnerPrivateMessage(
+          `🎬 *REELS DIÁRIO TERABYTE PRONTO PARA POSTAR!*\n\n` +
+          `📁 Vídeo: \`07_Reels_Top3_Hardware_Terabyte.mp4\` (${res.video.durationSec}s)\n` +
+          `📝 Legenda + Direct: \`LEGENDA_REELS_TERABYTE.txt\`\n` +
+          `📂 Pasta: \`marketing/videos-prontos\``
+        );
+      }
+    } catch (err) {
+      logEntry('WARN', `Falha ao gerar Reels diário às 08h: ${err.message}`);
+    }
+  });
+
   // 09:30 — Enquete interativa diária (aumenta engajamento e retenção orgânica no grupo)
   addCron(crons.dailyPoll || '30 9 * * *', () => {
     if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
@@ -2527,6 +2574,22 @@ function setupCronJobs() {
   // 12:00 — Almoço
   addCron(crons.lunchOffer || '0 12 * * *', () => {
     enqueueScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
+  });
+
+  // 13:00 — Boletim Diário de Cupons Ativos AWIN (somente cupons válidos com código!)
+  addCron(crons.dailyVoucherBulletin || '0 13 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    const msgText = buildVoucherBulletinMessage({ limit: 6 });
+    if (!msgText) return;
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: msgText,
+      title: 'Boletim Diário de Cupons Ativos',
+      store: 'Cupons AWIN',
+      source: 'CRON_13h_CUPONS',
+      skipDedup: true,
+      skipQualityGate: true
+    });
   });
 
   // 14:00 e 15:00 — Achadinhos Shopee (prioriza ofertas ao vivo com Comissão Extra via Open API + fallback 109k)
@@ -2584,6 +2647,28 @@ function setupCronJobs() {
   addCron(crons.holidayGift || '0 18 * * *', async () => {
     if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
     try { await sendHolidayGiftDeal('CRON-18h'); } catch (err) { logEntry('ERROR', 'Erro no cron 18h: ' + err.message); }
+  });
+
+  // 18:30 — Kit Upgrade / Setup Completo Terabyte (Mosaico 2×2 800×800)
+  addCron(crons.terabyteKitShowcase || '30 18 * * *', async () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    try {
+      const kitDeal = await generateTerabyteKitDeal();
+      if (!kitDeal) return;
+      dispatchQueue.enqueue({
+        type: 'image',
+        buffer: kitDeal.buffer,
+        skipStandardizeImage: true,
+        text: kitDeal.text,
+        title: kitDeal.title,
+        store: kitDeal.store,
+        discountPercent: kitDeal.discountPercent,
+        source: 'CRON_18h30_TERABYTE_KIT',
+        skipDedup: true
+      });
+    } catch (err) {
+      logEntry('WARN', `Erro no cron Kit Terabyte 18h30: ${err.message}`);
+    }
   });
 
   // 19:30 — Lazer / Casa
@@ -2827,7 +2912,11 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `• \`/shopee categorias todas\` — Lista todos os 30 links de categoria\n` +
         `• \`/shopee categorias postar\` — Dispara vitrine de departamentos no Grupo VIP\n\n` +
         `🧡 *TerabyteShop (269 links com tag precosterabyte):*\n` +
-        `• \`/terabyte\` | \`/terabyte postar\` | \`/terabyte <termo>\` | \`/terabyte status\`\n\n` +
+        `• \`/terabyte\` | \`/terabyte postar\` | \`/terabyte <termo>\` | \`/terabyte status\`\n` +
+        `• \`/kit [setup|upgrade|gpu|office]\` | \`/kit postar\` — Kit 4 peças com mosaico 2×2\n\n` +
+        `🎟️ *Cupons & Busca Instantânea:*\n` +
+        `• \`/cupons [loja]\` | \`/cupons postar\` — Boletim de cupons AWIN válidos\n` +
+        `• \`!quero <produto>\` (público no grupo) ou \`/quero <produto>\` — Busca multi-loja\n\n` +
         `📊 *Operação:*\n` +
         `• \`/resumo\` — Relatório de entregas de hoje por loja e saúde do bot\n\n` +
         `🟡 *Mercado Livre:*\n` +
@@ -3594,6 +3683,93 @@ async function handleIncomingMessage(sock, msg) {
       } catch (_) {}
       return;
     }
+    if (/^\/kit(?:\s|$)/i.test(text)) {
+      try {
+        const argStr = text.replace(/^\/kit\b/i, '').trim();
+        const shouldPost = /\b(?:postar|lan[cç]ar|disparar)\b/i.test(argStr);
+        const presetArg = argStr.replace(/\b(?:postar|lan[cç]ar|disparar)\b/gi, '').trim() || null;
+        const kitDeal = await generateTerabyteKitDeal({ presetKey: presetArg });
+        if (!kitDeal) {
+          await sock.sendMessage(remoteJid, { text: '⚠️ Não foi possível montar o Kit Terabyte agora.' }, { quoted: msg });
+          return;
+        }
+        if (shouldPost) {
+          const enq = dispatchQueue.enqueue({
+            type: 'image',
+            buffer: kitDeal.buffer,
+            skipStandardizeImage: true,
+            text: kitDeal.text,
+            title: kitDeal.title,
+            store: kitDeal.store,
+            discountPercent: kitDeal.discountPercent,
+            source: 'ADMIN_CMD_KIT',
+            skipDedup: true,
+            force: true
+          }, { priority: true, bypassLimit: true });
+          await sock.sendMessage(remoteJid, {
+            text: enq.accepted
+              ? `✅ *${kitDeal.title} enfileirado no Grupo VIP com mosaico 2×2!* (${kitDeal.price})`
+              : `⚠️ Não enfileirado (${enq.reason}).`
+          }, { quoted: msg });
+        } else {
+          await sock.sendMessage(remoteJid, {
+            image: kitDeal.buffer,
+            mimetype: 'image/jpeg',
+            caption: `🧩 *PRÉVIA KIT TERABYTE*\n_Envie \`/kit postar ${kitDeal.kit.preset.key}\` para disparar no Grupo VIP._\n\n${kitDeal.text}`
+          }, { quoted: msg });
+        }
+        logEntry('ADMIN_CMD', `Comando /kit executado (${kitDeal.title})`);
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro no /kit: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^\/cupons?(?:\s|$)/i.test(text)) {
+      try {
+        const argStr = text.replace(/^\/cupons?\b/i, '').trim();
+        const shouldPost = /\b(?:postar|lan[cç]ar|disparar)\b/i.test(argStr);
+        const storeFilter = argStr.replace(/\b(?:postar|lan[cç]ar|disparar|hoje)\b/gi, '').trim() || null;
+        const bulletin = buildVoucherBulletinMessage({ storeFilter, limit: 8 });
+        if (!bulletin) {
+          await sock.sendMessage(remoteJid, { text: `⚠️ Nenhum cupom AWIN válido com código encontrado${storeFilter ? ` para "${storeFilter}"` : ''}.` }, { quoted: msg });
+          return;
+        }
+        if (shouldPost) {
+          const enq = dispatchQueue.enqueue({
+            type: 'text',
+            text: bulletin,
+            title: 'Boletim de Cupons Ativos',
+            store: 'Cupons AWIN',
+            source: 'ADMIN_CMD_CUPONS',
+            skipDedup: true,
+            skipQualityGate: true,
+            force: true
+          }, { priority: true, bypassLimit: true });
+          await sock.sendMessage(remoteJid, {
+            text: enq.accepted ? '✅ *Boletim de Cupons Ativos enfileirado no Grupo VIP!*' : `⚠️ Não enfileirado (${enq.reason}).`
+          }, { quoted: msg });
+        } else {
+          await sock.sendMessage(remoteJid, {
+            text: `${bulletin}\n\n_Envie \`/cupons postar\` para disparar no Grupo VIP._`
+          }, { quoted: msg });
+        }
+        logEntry('ADMIN_CMD', 'Comando /cupons executado');
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro no /cupons: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^[!/]quero\s+(.+)$/i.test(text)) {
+      try {
+        const q = text.replace(/^[!/]quero\s+/i, '').trim();
+        const searchOut = await searchMultiStoreOffers(q, { limit: 4 });
+        await sock.sendMessage(remoteJid, { text: formatInstantSearchReply(searchOut) }, { quoted: msg });
+        logEntry('ADMIN_CMD', `Comando /quero "${q}" retornou ${searchOut.results.length} ofertas`);
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro na busca: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
     if (/^\/(?:enquete|convite|insta)(?:\s|$)/i.test(text)) {
       await handleOwnerGrowthCommand(sock, msg, remoteJid, text);
       return;
@@ -3614,6 +3790,23 @@ async function handleIncomingMessage(sock, msg) {
         return senderPhoneLocal === owner || (owner.length >= 10 && senderPhoneLocal.endsWith(owner));
       })
     );
+
+    // Comando público !quero <produto> para membros do Grupo VIP (busca multi-loja com anti-spam)
+    const msgTextVip = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').trim();
+    if (/^[!/]quero\s+(.+)$/i.test(msgTextVip)) {
+      const q = msgTextVip.replace(/^[!/]quero\s+/i, '').trim();
+      const cd = checkSearchCooldown(senderPhoneLocal, { isOwner: isSenderAuthorized, isGroup: true });
+      if (cd.allowed && q.length >= 2 && !/https?:\/\//i.test(q)) {
+        try {
+          const searchOut = await searchMultiStoreOffers(q, { limit: 3 });
+          await waSocket.sendMessage(remoteJid, { text: formatInstantSearchReply(searchOut) }, { quoted: msg });
+          logEntry('QUERO_VIP', `Membro ${senderPhoneLocal} buscou "${q}" -> ${searchOut.results.length} achados`);
+        } catch (qErr) {
+          logEntry('WARN', `Erro no !quero público: ${qErr.message}`);
+        }
+      }
+      return;
+    }
 
     if (!isSenderAuthorized) {
       const msgText = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').trim();

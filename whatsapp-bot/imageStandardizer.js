@@ -60,16 +60,36 @@ function extractDiscountFromText(text) {
 }
 
 /**
- * Gera camada SVG transparente com selo de desconto (topo direito) e marca discreta PreçoSmart (base direita).
+ * Detecta se uma oferta qualifica como queda extrema / menor preço histórico (ativa selo vermelho e prioridade).
  */
-function buildBrandOverlaySvg(size, { discountPercent = null, showWatermark = true } = {}) {
+function isFlashBugOffer({ discountPercent = null, text = '', isAllTimeLow = false } = {}) {
+  if (isAllTimeLow) return true;
+  const pct = Number.isFinite(Number(discountPercent)) ? Number(discountPercent) : extractDiscountFromText(text);
+  if (pct !== null && pct >= 45) return true;
+  if (/menor\s+pre[cç]o\s+hist[oó]rico|pre[cç]o\s+despencou|metade\s+do\s+pre[cç]o|bug\s+de\s+pre[cç]o/i.test(String(text || ''))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Gera camada SVG transparente com selo MENOR PREÇO (topo esquerdo), selo % OFF (topo direito)
+ * e marca discreta PreçoSmart (base direita).
+ */
+function buildBrandOverlaySvg(size, { discountPercent = null, showWatermark = true, isFlashBug = false } = {}) {
   const pct = Number.isFinite(Number(discountPercent)) ? Math.round(Number(discountPercent)) : null;
   const hasDiscount = pct !== null && pct >= 10 && pct <= 85;
-  if (!hasDiscount && !showWatermark) return null;
+  const hasFlash = Boolean(isFlashBug || (pct !== null && pct >= 45));
+  if (!hasDiscount && !showWatermark && !hasFlash) return null;
 
   const scale = size / 800;
   const r = (n) => Math.round(n * scale);
   const margin = r(18);
+
+  const flashW = r(210);
+  const flashH = r(44);
+  const flashX = margin;
+  const flashY = margin;
 
   const badgeW = r(152);
   const badgeH = r(46);
@@ -88,7 +108,16 @@ function buildBrandOverlaySvg(size, { discountPercent = null, showWatermark = tr
       <stop offset="0%" stop-color="#FF6B00"/>
       <stop offset="100%" stop-color="#E11D48"/>
     </linearGradient>
+    <linearGradient id="psFlashGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#DC2626"/>
+      <stop offset="100%" stop-color="#991B1B"/>
+    </linearGradient>
   </defs>
+  ${hasFlash ? `
+  <rect x="${flashX + r(2)}" y="${flashY + r(3)}" width="${flashW}" height="${flashH}" rx="${r(22)}" fill="#000000" fill-opacity="0.26"/>
+  <rect x="${flashX}" y="${flashY}" width="${flashW}" height="${flashH}" rx="${r(22)}" fill="url(#psFlashGrad)" stroke="#FFFFFF" stroke-width="${Math.max(2, r(2))}"/>
+  <text x="${flashX + Math.round(flashW / 2)}" y="${flashY + r(29)}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${r(19)}" font-weight="900" fill="#FFFFFF">🚨 MENOR PREÇO</text>
+  ` : ''}
   ${hasDiscount ? `
   <rect x="${badgeX + r(2)}" y="${badgeY + r(3)}" width="${badgeW}" height="${badgeH}" rx="${r(23)}" fill="#000000" fill-opacity="0.24"/>
   <rect x="${badgeX}" y="${badgeY}" width="${badgeW}" height="${badgeH}" rx="${r(23)}" fill="url(#psBadgeGrad)" stroke="#FFFFFF" stroke-width="${Math.max(2, r(2))}"/>
@@ -199,8 +228,9 @@ async function standardizeWhatsAppImage(buf, options = {}) {
   const quality = clampInt(options.quality, 70, 95, cfg.quality);
   const showBadge = options.showBadge !== undefined ? Boolean(options.showBadge) : cfg.showBadge;
   const discountPercent = options.discountPercent ?? null;
+  const isFlashBug = Boolean(options.isFlashBug);
   const overlaySvg = showBadge
-    ? buildBrandOverlaySvg(size, { discountPercent, showWatermark: options.showWatermark !== false })
+    ? buildBrandOverlaySvg(size, { discountPercent, showWatermark: options.showWatermark !== false, isFlashBug })
     : null;
 
   // 1. Aplica orientação EXIF e remove transparência sobre branco
@@ -346,6 +376,7 @@ module.exports = {
   getStandardImageConfig,
   analyzeBorderBackground,
   extractDiscountFromText,
+  isFlashBugOffer,
   buildBrandOverlaySvg,
   DEFAULT_SIZE,
   DEFAULT_PADDING,

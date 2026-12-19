@@ -33,12 +33,28 @@ services:
         value: "12773754"
       - key: AFFILIATE_SHOPEE
         value: "18361251220"
+      - key: AFFILIATE_TERABYTE
+        value: "2043261"
+      - key: AFFILIATE_TERABYTE_TAG
+        value: "precosterabyte"
+      - key: WA_GROUP_INVITE_CODE
+        value: "Lo3ONNfAXVh5cEe2Pg6gM7"
       - key: AFFILIATE_MAGALU
         value: "precosmartvip"
       - key: AFFILIATE_AWIN
         value: "3077915"
       - key: AFFILIATE_BOTICARIO
         value: "27065696"
+      - key: AFFILIATE_TERABYTE
+        value: "2043261"
+      - key: AFFILIATE_TERABYTE_TAG
+        value: "precosterabyte"
+      - key: WA_IMAGE_SIZE
+        value: "800"
+      - key: WA_IMAGE_BADGE
+        value: "true"
+      - key: ENABLE_NIGHT_MODE
+        value: "true"
       - key: NODE_ENV
         value: production
       - key: AWIN_API_TOKEN
@@ -60,11 +76,11 @@ services:
       - key: ENABLE_AUTO_GIT_SYNC
         value: "false"
       - key: ANTI_FLOOD_MIN_SECONDS
-        value: "75"
+        value: "110"
       - key: ANTI_FLOOD_MAX_SECONDS
-        value: "145"
+        value: "195"
       - key: MAX_MESSAGES_PER_HOUR
-        value: "24"
+        value: "14"
       - key: DEDUP_TTL_HOURS
         value: "24"
       - key: BACKEND_API_URL
@@ -95,6 +111,12 @@ services:
         value: "12773754"
       - key: AFFILIATE_SHOPEE
         value: "18361251220"
+      - key: AFFILIATE_TERABYTE
+        value: "2043261"
+      - key: AFFILIATE_TERABYTE_TAG
+        value: "precosterabyte"
+      - key: WA_GROUP_INVITE_CODE
+        value: "Lo3ONNfAXVh5cEe2Pg6gM7"
       - key: API_SECRET_KEY
         fromService:
           type: web
