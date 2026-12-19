@@ -143,7 +143,8 @@ const { LRUCache } = require('./lruCache');
 const DispatchQueue = require('./dispatchQueue');
 const { defaultDedupStore } = require('./dedupStore');
 const { loadSchedulesConfig, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
-const { standardizeWhatsAppImage } = require('./imageStandardizer');
+const { standardizeWhatsAppImage, extractDiscountFromText } = require('./imageStandardizer');
+const { buildShopeeCategoriesShowcaseMessage, getAllShopeeCategories } = require('./shopeeCategories');
 
 let sharp = null;
 try {
@@ -237,6 +238,65 @@ async function notifyAdmin(type, msg) {
   }
 }
 
+// Contador diário real de ofertas entregues por loja (para relatório das 21h30 e /resumo)
+let dailyStoreStats = { date: '', total: 0, byStore: {} };
+
+function getTodayDateKey() {
+  try {
+    return new Date().toLocaleDateString('sv-SE', { timeZone: process.env.TZ || 'America/Sao_Paulo' });
+  } catch (_) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function recordDailyStoreDelivery(storeName) {
+  const today = getTodayDateKey();
+  if (dailyStoreStats.date !== today) {
+    dailyStoreStats = { date: today, total: 0, byStore: {} };
+  }
+  const key = String(storeName || 'Outros').trim() || 'Outros';
+  dailyStoreStats.total += 1;
+  dailyStoreStats.byStore[key] = (dailyStoreStats.byStore[key] || 0) + 1;
+}
+
+function buildDailyOwnerReportText() {
+  const today = getTodayDateKey();
+  const stats = dailyStoreStats.date === today ? dailyStoreStats : { date: today, total: 0, byStore: {} };
+  const storeRows = Object.entries(stats.byStore)
+    .sort((a, b) => b[1] - a[1])
+    .map(([store, count]) => `  • ${store}: *${count}*`)
+    .join('\n') || '  • Nenhum disparo registrado ainda hoje';
+  const teraSt = getTerabyteCatalogStats();
+  const mlSt = getMlApiStatus();
+  const antiFlood = getAntiFloodConfig(process.env);
+  return (
+    `📊 *RESUMO DIÁRIO DE OPERAÇÃO — PREÇOSMART (${today})*\n\n` +
+    `✅ *Ofertas entregues hoje:* *${stats.total}*\n` +
+    `${storeRows}\n\n` +
+    `⚙️ *Saúde do Bot:*\n` +
+    `  • Fila atual: ${dispatchQueue.length} | Limite: ${antiFlood.maxMessagesPerHour}/h\n` +
+    `  • Modo Noturno: ${isWithinQuietHours(new Date(), process.env) ? '🌙 Ativo agora' : '☀️ Janela ativa (pausa 23:30–07:30)'}\n` +
+    `  • Imagens 800×800 + Selo % OFF: ✅ Ativo\n` +
+    `  • TerabyteShop: ${teraSt.totalProducts} links (cursor #${teraSt.cursor + 1})\n` +
+    `  • Shopee Categorias (3%): ${getAllShopeeCategories().length} departamentos ativos\n` +
+    `  • Mercado Livre API: ${mlSt.hasClientToken || mlSt.userTokenValid ? '✅ Ativa' : '⏳ Aguardando token'}`
+  );
+}
+
+async function sendOwnerPrivateMessage(text) {
+  if (!isConnected || !waSocket || typeof waSocket.sendMessage !== 'function') return false;
+  const rawOwners = process.env.OWNER_NUMBER || '';
+  const firstOwner = rawOwners.split(/[,;\s]+/).map((n) => n.replace(/[^0-9]/g, '')).filter((n) => n.length >= 10)[0];
+  if (!firstOwner) return false;
+  try {
+    await waSocket.sendMessage(`${firstOwner}@s.whatsapp.net`, { text });
+    return true;
+  } catch (err) {
+    logEntry('WARN', `Falha ao enviar aviso privado ao administrador: ${err.message}`);
+    return false;
+  }
+}
+
 function getTargetJids() {
   const envJids = (process.env.WA_GROUP_JID || '').split(',').map((x) => x.trim()).filter(Boolean);
   return envJids.length > 0 ? envJids : (groupJid ? [groupJid] : []);
@@ -269,7 +329,7 @@ function isValidImageBuffer(buf) {
   return false;
 }
 
-async function prepareWhatsAppImage(source) {
+async function prepareWhatsAppImage(source, imgOptions = {}) {
   if (!source) return null;
   try {
     let buf = null;
@@ -318,7 +378,7 @@ async function prepareWhatsAppImage(source) {
       return null;
     }
 
-    const standardized = await standardizeWhatsAppImage(buf);
+    const standardized = await standardizeWhatsAppImage(buf, imgOptions);
     if (!standardized) {
       logEntry('WARN', 'Imagem descartada pela padronização visual (dimensões minúsculas ou banner extremo).');
       return null;
@@ -412,13 +472,15 @@ async function executeQueuedDelivery(item) {
     return { delivered: 0, reason: 'no_target_group' };
   }
 
-  // 4. Preparação de mídia HD com fallback seguro
+  // 4. Preparação de mídia HD padronizada (800×800 + selo % OFF + marca PreçoSmart)
+  const detectedDiscount = item.discountPercent ?? extractDiscountFromText(rawText);
+  const imgOpts = { discountPercent: detectedDiscount };
   let imgPayload = null;
   if (item.buffer && item.type !== 'video') {
-    imgPayload = await prepareWhatsAppImage(item.buffer);
+    imgPayload = await prepareWhatsAppImage(item.buffer, imgOpts);
   } else if (item.imageUrl) {
     const hdUrl = upgradeToHdImage(item.imageUrl) || item.imageUrl;
-    imgPayload = await prepareWhatsAppImage(hdUrl);
+    imgPayload = await prepareWhatsAppImage(hdUrl, imgOpts);
   }
 
   if (!imgPayload && item.type !== 'video' && urlsInText.length > 0) {
@@ -426,7 +488,7 @@ async function executeQueuedDelivery(item) {
       const ogImg = await fetchOgImage(urlsInText[0]);
       if (ogImg) {
         const hdOgImg = upgradeToHdImage(ogImg) || ogImg;
-        imgPayload = await prepareWhatsAppImage(hdOgImg);
+        imgPayload = await prepareWhatsAppImage(hdOgImg, imgOpts);
         if (imgPayload) {
           logEntry('IMG', `Foto oficial HD extraída via OG: ${hdOgImg.substring(0, 65)}...`);
         }
@@ -471,6 +533,7 @@ async function executeQueuedDelivery(item) {
   // 6. Registra sucesso e deduplicação SOMENTE após entrega real confirmada!
   if (deliveredCount > 0) {
     globalThis.__lastDispatchAt = Date.now();
+    recordDailyStoreDelivery(item.store || item.source || 'Outros');
     if (!item.skipDedup) {
       defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
     }
@@ -2436,6 +2499,31 @@ function setupCronJobs() {
     });
   });
 
+  // Dias 1 e 15 às 10:00 — Lembrete automático de resgate da TerabyteShop (regra de expiração de 60 dias!)
+  addCron(crons.terabyteRedemptionReminder || '0 10 1,15 * *', async () => {
+    const msgReminder =
+      `⏰ *LEMBRETE TERABYTESHOP — RESGATE DE COMISSÕES (REGRA DOS 60 DIAS)* 🧡\n\n` +
+      `Passe no seu Painel de Parceiros Terabyte para verificar comissões liberadas e resgatar antes do prazo de *60 dias* (após 60 dias sem resgate elas expiram!):\n\n` +
+      `🔗 https://www.terabyteshop.com.br/Parceiro.obj#comissoes\n\n` +
+      `💡 _Dica: após converter em crédito na loja, o crédito nunca expira; no CNPJ, o resgate via PIX cai em até 7 dias úteis com NFS-e (ISSQN 17.26)._`;
+    await sendOwnerPrivateMessage(msgReminder);
+    notifyAdmin('TERABYTE_REMINDER', 'Lembrete quinzenal de resgate TerabyteShop (60 dias) enviado ao administrador.').catch(() => {});
+  });
+
+  // 11:00 — Vitrine Oficial de Departamentos Shopee (30 links de 3% sem validade)
+  addCron(crons.shopeeCategories || '0 11 * * *', () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: buildShopeeCategoriesShowcaseMessage({ full: false }),
+      title: 'Vitrine Departamentos Shopee',
+      store: 'Shopee Categorias',
+      source: 'CRON_11h_SHOPEE_CATS',
+      skipDedup: true,
+      skipQualityGate: true
+    });
+  });
+
   // 12:00 — Almoço
   addCron(crons.lunchOffer || '0 12 * * *', () => {
     enqueueScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
@@ -2526,6 +2614,13 @@ function setupCronJobs() {
       allowOwnInvite: true
     });
     notifyAdmin('DAILY_REPORT', `Resumo diário enfileirado! Cliques: ${stats.totalClicks} | Links ativos: ${stats.totalLinks}`).catch(() => {});
+  });
+
+  // 21:30 — Relatório Diário de Operação por Loja no privado do administrador
+  addCron(crons.dailyOwnerReport || '30 21 * * *', async () => {
+    const report = buildDailyOwnerReportText();
+    await sendOwnerPrivateMessage(report);
+    notifyAdmin('DAILY_OWNER_REPORT', report.slice(0, 500)).catch(() => {});
   });
 
   // 22:00 — Gamers e Hardware (prioriza TerabyteShop com fallback para catálogo gamer)
@@ -2727,7 +2822,14 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `⚡ *COMANDOS ADMIN — PREÇOSMART*\n\n` +
         `🛍️ *Shopee Open API:*\n` +
         `• \`/shopee\` | \`/shopee postar\` | \`/shopee <link>\` | \`/shopee buscar <termo>\`\n` +
-        `• \`/comissoes [dias]\` — Comissões reais Shopee\n\n` +
+        `• \`/comissoes [dias]\` — Comissões reais Shopee\n` +
+        `• \`/shopee categorias\` — Prévia da vitrine de departamentos Shopee (3%)\n` +
+        `• \`/shopee categorias todas\` — Lista todos os 30 links de categoria\n` +
+        `• \`/shopee categorias postar\` — Dispara vitrine de departamentos no Grupo VIP\n\n` +
+        `🧡 *TerabyteShop (269 links com tag precosterabyte):*\n` +
+        `• \`/terabyte\` | \`/terabyte postar\` | \`/terabyte <termo>\` | \`/terabyte status\`\n\n` +
+        `📊 *Operação:*\n` +
+        `• \`/resumo\` — Relatório de entregas de hoje por loja e saúde do bot\n\n` +
         `🟡 *Mercado Livre:*\n` +
         `• \`/ml\` — Prévia ao vivo ML\n` +
         `• \`/ml postar\` — Dispara oferta ML no Grupo VIP\n` +
@@ -2747,7 +2849,42 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
       return;
     }
 
-    // 3. /shopee postar | lancar
+    // 3. /shopee categorias [todas | postar]
+    if (/^\/shopee\s+categorias?(?:\s|$)/i.test(trimmed)) {
+      if (/postar|lan[cç]ar|disparar/i.test(trimmed)) {
+        if (getTargetJids().length === 0) {
+          await reply('⚠️ Nenhum grupo VIP configurado para disparo.');
+          return;
+        }
+        const full = /todas|all|completo/i.test(trimmed);
+        const textMsg = buildShopeeCategoriesShowcaseMessage({ full });
+        const enq = dispatchQueue.enqueue({
+          type: 'text',
+          text: textMsg,
+          title: 'Vitrine Departamentos Shopee',
+          store: 'Shopee Categorias',
+          source: 'ADMIN_CMD_SHOPEE_CATS',
+          skipDedup: true,
+          skipQualityGate: true,
+          force: true
+        }, { priority: true, bypassLimit: true });
+        if (!enq.accepted) {
+          await reply(`⚠️ Não enfileirado (${enq.reason}).`);
+          return;
+        }
+        await reply(`✅ *Vitrine de Categorias Shopee enfileirada no Grupo VIP!* (${full ? '30 categorias' : '12 destaques'})`);
+        logEntry('ADMIN_CMD', 'Comando /shopee categorias postar executado');
+        return;
+      }
+      const full = /todas|all|completo/i.test(trimmed);
+      await reply(
+        `${buildShopeeCategoriesShowcaseMessage({ full })}\n\n` +
+        `_Envie \`/shopee categorias postar\` para disparar no Grupo VIP ou \`/shopee categorias todas\` para ver os 30 links._`
+      );
+      return;
+    }
+
+    // 3.5 /shopee postar | lancar
     if (/^\/shopee\s+(?:postar|lan[cç]ar|disparar)$/i.test(trimmed)) {
       if (getTargetJids().length === 0) {
         await reply('⚠️ Nenhum grupo VIP configurado para disparo.');
@@ -3449,6 +3586,12 @@ async function handleIncomingMessage(sock, msg) {
     }
     if (/^\/(?:terabyte|tera)(?:\s|$)/i.test(text)) {
       await handleOwnerTerabyteCommand(sock, msg, remoteJid, text);
+      return;
+    }
+    if (/^\/resumo(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: buildDailyOwnerReportText() }, { quoted: msg });
+      } catch (_) {}
       return;
     }
     if (/^\/(?:enquete|convite|insta)(?:\s|$)/i.test(text)) {

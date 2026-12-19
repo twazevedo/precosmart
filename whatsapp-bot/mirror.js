@@ -264,6 +264,7 @@ function isSupportedStore(lowLong) {
     s.includes('magazinevoce.') || s.includes('magazineluiza.') || s.includes('influenciadormagalu.') || s.includes('maga.lu') ||
     s.includes('boticario.com') || s.includes('eudora.com') || s.includes('quemdisseberenice.com') || s.includes('ouiparis.com') ||
     s.includes('terabyteshop.com') ||
+    (Boolean(process.env.AFFILIATE_PICHAU || AFFILIATE.pichau) && s.includes('pichau.com.br')) ||
     s.includes('casasbahia.') || s.includes('awin1.com') || s.includes('tidd.ly')
   ) {
     return true;
@@ -518,6 +519,18 @@ async function replaceAffiliateTags(longUrl, productKeyword, depth = 0) {
     // 5.5 TerabyteShop (Programa de Parceiros: ?p=2043261&tag=precosterabyte ou &p=... em Monte seu PC; reutiliza &pl= do catálogo)
     if (host.includes('terabyteshop.com')) {
       return buildTerabyteAffiliateUrl(cleanInputUrl);
+    }
+
+    // 5.6 Pichau Creator Network (pré-configurado: ativa automaticamente ao definir AFFILIATE_PICHAU no .env)
+    if (host.includes('pichau.com.br')) {
+      const pichauCode = String(process.env.AFFILIATE_PICHAU || AFFILIATE.pichau || '').trim();
+      if (!pichauCode) return '';
+      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid', 'ref'].forEach((k) => urlObj.searchParams.delete(k));
+      urlObj.searchParams.set('utm_source', pichauCode);
+      urlObj.searchParams.set('utm_medium', 'afiliado');
+      urlObj.searchParams.set('utm_campaign', 'precosmart');
+      urlObj.hash = '';
+      return urlObj.toString();
     }
 
     // 6. Anunciantes AWIN gerenciados centralmente em config/stores.json

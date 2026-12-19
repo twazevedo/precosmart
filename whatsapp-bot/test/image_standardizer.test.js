@@ -11,7 +11,8 @@ const {
   standardizeWhatsAppImage,
   isValidImageBuffer,
   getStandardImageConfig,
-  analyzeBorderBackground
+  analyzeBorderBackground,
+  extractDiscountFromText
 } = require('../imageStandardizer');
 
 async function makeWhiteCatalogPng(width, height, boxW, boxH) {
@@ -130,13 +131,32 @@ test('4. Rejeita buffers inválidos, ícones minúsculos (< 80px) e banners extr
   assert.equal(await standardizeWhatsAppImage(extremeBanner), null);
 });
 
-test('5. Respeita configuração customizada via env (WA_IMAGE_SIZE / WA_IMAGE_PADDING)', async () => {
-  const cfg = getStandardImageConfig({ WA_IMAGE_SIZE: '1000', WA_IMAGE_PADDING: '40', WA_IMAGE_QUALITY: '90' });
-  assert.deepEqual(cfg, { size: 1000, padding: 40, quality: 90 });
+test('5. Respeita configuração customizada via env (WA_IMAGE_SIZE / WA_IMAGE_PADDING / WA_IMAGE_BADGE)', async () => {
+  const cfg = getStandardImageConfig({ WA_IMAGE_SIZE: '1000', WA_IMAGE_PADDING: '40', WA_IMAGE_QUALITY: '90', WA_IMAGE_BADGE: 'false' });
+  assert.deepEqual(cfg, { size: 1000, padding: 40, quality: 90, showBadge: false });
 
   const sample = await makeWhiteCatalogPng(500, 700, 300, 400);
   const out = await standardizeWhatsAppImage(sample, { env: { WA_IMAGE_SIZE: '1000', WA_IMAGE_PADDING: '40' } });
   const meta = await sharp(out).metadata();
   assert.equal(meta.width, 1000);
   assert.equal(meta.height, 1000);
+});
+
+test('6. Selo automático -XX% OFF + marca d\'água PreçoSmart e extração de desconto do texto', async () => {
+  assert.equal(extractDiscountFromText('📉 De ~R$ 100~ → 🔥 *POR R$ 65* *(-35% OFF)*'), 35);
+  assert.equal(extractDiscountFromText('🚨 METADE DO PREÇO (52% OFF)!'), 52);
+  assert.equal(extractDiscountFromText('Sem desconto informado'), null);
+
+  const sample = await makeWhiteCatalogPng(600, 600, 320, 320);
+  const withBadge = await standardizeWhatsAppImage(sample, { discountPercent: 42, showBadge: true });
+  const withoutBadge = await standardizeWhatsAppImage(sample, { discountPercent: 42, showBadge: false });
+
+  const meta = await sharp(withBadge).metadata();
+  assert.equal(meta.width, 800);
+  assert.equal(meta.height, 800);
+  assert.notEqual(withBadge.compare(withoutBadge), 0, 'Imagem com selo % OFF + marca deve diferir da versão limpa');
+
+  // Ponto dentro do selo laranja/vermelho no canto superior direito deve estar colorido (R bem maior que B)
+  const { data } = await sharp(withBadge).extract({ left: 700, top: 26, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+  assert.ok(data[0] > 180 && data[0] > data[2] + 80, `Selo % OFF esperado no topo direito, veio RGB(${data[0]},${data[1]},${data[2]})`);
 });

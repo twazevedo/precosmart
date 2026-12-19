@@ -169,6 +169,61 @@ test('5. extractCanonicalId, upgradeToHdImage, processMessageText, rotação, bu
   // Schedules & comando registrado
   const sched = loadSchedulesConfig(true);
   assert.ok(sched.rotation.catalogTurns.includes('terabyte'), 'catalogTurns deve incluir terabyte');
+  assert.equal(sched.nightMode.enabled, true, 'Modo noturno deve estar ativo');
+  assert.ok(sched.dailyCrons.terabyteRedemptionReminder, 'Deve conter cron de lembrete 60 dias Terabyte');
+  assert.ok(sched.dailyCrons.shopeeCategories, 'Deve conter cron de vitrine de categorias Shopee');
+  assert.ok(sched.dailyCrons.dailyOwnerReport, 'Deve conter cron de relatório diário');
   assert.ok(getCommand('!terabyte'), 'Comando !terabyte deve estar registrado');
   assert.ok(getCommand('!tera'), 'Alias !tera deve estar registrado');
+});
+
+test('6. 30 Categorias Shopee, filtro de desejo Pechinchou/Terabyte, Reels Terabyte e gancho Pichau', async () => {
+  const { getAllShopeeCategories, findShopeeCategory, buildShopeeCategoryFooter, buildShopeeCategoriesShowcaseMessage } = require('../shopeeCategories');
+  const { isLowDesireFillerProduct } = require('../pechinchouCrawler');
+  const { isLowDesireHardware } = require('../terabyteCatalog');
+  const { pickTopTerabyteHardwareDeals } = require('../terabyteReelsFactory');
+
+  // 30 categorias Shopee do CSV
+  const allCats = getAllShopeeCategories();
+  assert.equal(allCats.length, 30, 'Deve carregar exatamente 30 categorias oficiais da Shopee');
+  assert.ok(allCats.every((c) => /^https:\/\/s\.shopee\.com\.br\/[A-Za-z0-9]+$/.test(c.url)), 'Todos os 30 links devem ser s.shopee.com.br válidos');
+
+  const audio = findShopeeCategory({ category: 'Audio' });
+  assert.equal(audio.url, 'https://s.shopee.com.br/W94myQhCx');
+
+  const inferred = findShopeeCategory({ title: 'Fone de Ouvido Bluetooth JBL Tune 520BT' });
+  assert.equal(inferred.key, 'Audio');
+  assert.ok(buildShopeeCategoryFooter({ title: 'Fone Bluetooth JBL' }).includes('https://s.shopee.com.br/W94myQhCx'));
+  assert.ok(buildShopeeCategoriesShowcaseMessage({ full: true }).includes('Informática & PC'));
+
+  // Filtro de desejo Pechinchou & Terabyte
+  assert.equal(isLowDesireFillerProduct('Fita Dupla-face Fixa Forte 24mm Scotch 3m', 19.9, 10, false), true);
+  assert.equal(isLowDesireFillerProduct('Jogo De Memória Marvel Homem-Aranha', 24.9, 15, false), true);
+  assert.equal(isLowDesireFillerProduct('Air Fryer Mondial 4L Family Inox', 269.9, 25, false), false);
+
+  assert.equal(isLowDesireHardware({ title: 'Fonte Dr. Office 200W Bivolt Manual Preto', price: 'R$ 49,90' }), true);
+  assert.equal(isLowDesireHardware({ title: 'Placa de Vídeo Vinik NVIDIA GeForce G 210 1GB DDR3', price: 'R$ 137,99' }), true);
+  assert.equal(isLowDesireHardware({ title: 'Cadeira Gamer SuperFrame Irish Reclinável 3D', price: 'R$ 849,99' }), false);
+
+  // Reels Terabyte seleciona 3 itens qualificados de categorias distintas
+  const top3 = pickTopTerabyteHardwareDeals(3);
+  assert.equal(top3.length, 3);
+  assert.equal(new Set(top3.map((d) => d.category)).size, 3);
+
+  // Gancho Pichau: bloqueia enquanto AFFILIATE_PICHAU vazio; libera e injeta quando preenchido
+  const blockedPichau = verifyAffiliateUrl('https://www.pichau.com.br/placa-de-video-rtx-4060', { AFFILIATE_PICHAU: '' });
+  assert.equal(blockedPichau.ok, false);
+  assert.equal(blockedPichau.reason, 'missing_affiliate_tag:pichau');
+
+  const prevPichau = process.env.AFFILIATE_PICHAU;
+  try {
+    process.env.AFFILIATE_PICHAU = 'precosmart_pichau';
+    const convertedPichau = await replaceAffiliateTags('https://www.pichau.com.br/placa-de-video-rtx-4060');
+    assert.ok(convertedPichau.includes('utm_source=precosmart_pichau'));
+    const okPichau = verifyAffiliateUrl(convertedPichau, { AFFILIATE_PICHAU: 'precosmart_pichau' });
+    assert.equal(okPichau.ok, true);
+  } finally {
+    if (prevPichau === undefined) delete process.env.AFFILIATE_PICHAU;
+    else process.env.AFFILIATE_PICHAU = prevPichau;
+  }
 });

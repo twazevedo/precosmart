@@ -15,7 +15,8 @@ const AFFILIATE = {
   boticario:   process.env.AFFILIATE_BOTICARIO || '27065696',
   awin:        process.env.AFFILIATE_AWIN || process.env.AWIN_PUBLISHER_ID || '3077915',
   terabyte:    process.env.AFFILIATE_TERABYTE || '2043261',
-  terabyteTag: process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte'
+  terabyteTag: process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte',
+  pichau:      process.env.AFFILIATE_PICHAU || ''
 };
 
 const magTag = (process.env.AFFILIATE_MAGALU || 'PRECOSMARTVIP').toUpperCase();

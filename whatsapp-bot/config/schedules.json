@@ -1,14 +1,14 @@
 {
   "timezone": "America/Sao_Paulo",
   "nightMode": {
-    "enabled": false,
+    "enabled": true,
     "start": "23:30",
     "end": "07:30"
   },
   "antiFlood": {
-    "minDelaySeconds": 75,
-    "maxDelaySeconds": 145,
-    "maxMessagesPerHour": 24,
+    "minDelaySeconds": 110,
+    "maxDelaySeconds": 195,
+    "maxMessagesPerHour": 14,
     "maxBatchCount": 10,
     "maxQueueDay": 30,
     "maxQueueNight": 10,
@@ -58,6 +58,8 @@
   "dailyCrons": {
     "morningSummary": "0 9 * * *",
     "dailyPoll": "30 9 * * *",
+    "terabyteRedemptionReminder": "0 10 1,15 * *",
+    "shopeeCategories": "0 11 * * *",
     "lunchOffer": "0 12 * * *",
     "shopee14h": "0 14 * * *",
     "shopee15h": "0 15 * * *",
@@ -66,6 +68,7 @@
     "holidayGift": "0 18 * * *",
     "eveningLeisure": "30 19 * * *",
     "dailyTop5": "0 20 * * *",
+    "dailyOwnerReport": "30 21 * * *",
     "nightGamers": "0 22 * * *",
     "weeklyAwinFeedSync": "30 4 * * 1"
   }

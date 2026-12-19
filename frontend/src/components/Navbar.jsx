@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tag, ShoppingCart, BarChart3, Store, PlusCircle, Sparkles } from 'lucide-react';
+import { Tag, ShoppingCart, BarChart3, Store, PlusCircle, Sparkles, Flame } from 'lucide-react';
 
 export default function Navbar({ activeTab, setActiveTab, onOpenProductModal, onOpenQuoteModal, basketCount }) {
   return (
@@ -23,6 +23,18 @@ export default function Navbar({ activeTab, setActiveTab, onOpenProductModal, on
 
           {/* Nav Tabs */}
           <nav className="flex items-center gap-1 sm:gap-2">
+            <button
+              onClick={() => setActiveTab('vitrine')}
+              className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+                activeTab === 'vitrine'
+                  ? 'bg-orange-50 text-orange-700 font-semibold'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Flame className="w-4 h-4" />
+              <span>Vitrine VIP</span>
+            </button>
+
             <button
               onClick={() => setActiveTab('compare')}
               className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-sm font-medium transition-all ${

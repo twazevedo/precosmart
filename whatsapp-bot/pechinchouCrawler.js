@@ -12,8 +12,28 @@ const { replaceAffiliateTags, expandUrl, cleanCompetitorArtifacts, isCompetitorU
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
 const { shortenUrl } = require('./linkShortener');
 const { getPechinchouStoreSlugs, getActivePromoEvent } = require('./configLoader');
+const { buildShopeeCategoryFooter } = require('./shopeeCategories');
 
 const HOT_1212_STORES_RX = /(?:shopee|mercado\s*livre|amazon|aliexpress|magalu|magazine\s*luiza|kabum|terabyte|nike|puma|stanley|olympikus)/i;
+
+// Itens "tapa-buraco" de baixíssimo desejo/comissão que queimam vagas preciosas na fila do Grupo VIP
+const LOW_DESIRE_FILLER_RX = /\b(fita\s+dupla[\s-]*face|fita\s+adesiva|fita\s+crepe|fita\s+isolante|jogo\s+d[ae]\s+mem[oó]ria|papel\s+sulfite|papel\s+higi[eê]nico|sabonete\s+em\s+barra|detergente\s+l[ií]quido|esponja\s+de\s+a[cç]o|palito\s+de\s+dente|borracha\s+escolar|apontador\s+escolar|l[aá]pis\s+preto\s+hb|clipe\s+de\s+papel|grampo\s+para\s+grampeador|bucha\s+pl[aá]stica|parafuso\s+philips|prego\s+com\s+cabe[cç]a)\b/i;
+
+function isLowDesireFillerProduct(title, priceNum = null, discountPercent = 0, hasCoupon = false) {
+  const norm = String(title || '').trim();
+  if (!norm) return true;
+  if (LOW_DESIRE_FILLER_RX.test(norm)) {
+    // Só passa se for kit grande / valor relevante (>= R$ 45) com super desconto ou cupom
+    if (!(Number.isFinite(priceNum) && priceNum >= 45 && (discountPercent >= 45 || hasCoupon))) {
+      return true;
+    }
+  }
+  // Itens muito baratinhos (< R$ 14,90) sem cupom e sem desconto forte (< 35%) queimam limite horário por centavos
+  if (Number.isFinite(priceNum) && priceNum > 0 && priceNum < 14.90 && !hasCoupon && (Number(discountPercent) || 0) < 35) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Pontua prioridade de uma oferta ao vivo com foco em MAIORES DESCONTOS REAIS + CUPONS + lojas 12.12.
@@ -173,6 +193,10 @@ async function formatSinglePromo(p, storeOverride) {
   const coupons = rawCoupons.map((cp) => cleanText(String(cp))).filter(Boolean);
   const couponCode = coupons.length > 0 ? coupons.join(' ou ') : null;
 
+  if (isLowDesireFillerProduct(title, priceNum, discountPercent || 0, Boolean(couponCode))) {
+    return null;
+  }
+
   let imageUrl = p.image || null;
   if (imageUrl && imageUrl.startsWith('//')) {
     imageUrl = 'https:' + imageUrl;
@@ -216,8 +240,12 @@ async function formatSinglePromo(p, storeOverride) {
       copy += `💡 _${dica}_\n`;
     }
   }
-  copy += `\n👇 *GARANTA O SEU AGORA:*\n🔗 ${affiliateUrl}\n\n`;
-  copy += `⏳ _Poucas unidades nesse preço — pode subir a qualquer minuto!_`;
+  copy += `\n👇 *GARANTA O SEU AGORA:*\n🔗 ${affiliateUrl}`;
+  if (/shopee/i.test(storeName) || affiliateUrl.includes('shopee.com.br')) {
+    const shpCatLine = buildShopeeCategoryFooter({ title });
+    if (shpCatLine) copy += `\n\n${shpCatLine}`;
+  }
+  copy += `\n\n⏳ _Poucas unidades nesse preço — pode subir a qualquer minuto!_`;
 
   const canonicalIds = ['pechinchou_' + p.id];
   if (productCanonicalId) canonicalIds.push(productCanonicalId);
@@ -470,6 +498,7 @@ module.exports = {
   fetchLiveMlDeals,
   getNextLiveStoreDeal,
   scoreLiveDiscountDeal,
+  isLowDesireFillerProduct,
   formatSinglePromo,
   parsePriceBRL,
   formatPriceBRL,

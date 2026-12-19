@@ -17,6 +17,34 @@ const ROTATION_STATE_PATH = path.join(__dirname, 'terabyteRotationState.json');
 
 const OWN_BRANDS_RX = /\b(superframe|gamer\s*ninja|spectrum|leonidas|prohome|dr\.?\s*office|doutor\s*office|pure\s*power|terabyte)\b/i;
 
+// Itens de baixo desejo/comissão na rotação automática (continuam acessíveis via busca /terabyte <termo> e lookup de &pl=)
+const LOW_DESIRE_HARDWARE_RX = /\b(geforce\s+g\s*210|gt\s*210|gt\s*610|gt\s*710|gt\s*730|ddr3\s+1gb|ddr3\s+2gb|fonte\s+.*(?:150w|200w|230w|250w)\b|mouse\s+.*office\b|ssd\s+.*(?:120gb|128gb)\b)\b/i;
+const HIGH_DESIRE_HARDWARE_RX = /\b(rtx|rx\s*[6789]\d{2,3}|ryzen\s*[579]|core\s+i[579]|core\s+ultra|144hz|165hz|180hz|240hz|nvme|m\.2|1tb|2tb|water\s*cooler|80\s*plus|cadeira\s+gamer|superframe|gamer\s*ninja|ddr5|am5|b550|b650|x670)\b/i;
+
+function isLowDesireHardware(item) {
+  if (!item) return true;
+  const title = String(item.title || '');
+  const priceNum = parseBRL(item.price);
+  if (LOW_DESIRE_HARDWARE_RX.test(title)) return true;
+  if (Number.isFinite(priceNum) && priceNum > 0 && priceNum < 35) return true;
+  return false;
+}
+
+function scoreTerabyteDesire(item) {
+  const title = String(item?.title || '');
+  const priceNum = parseBRL(item?.price) || 0;
+  let score = 0;
+  if (isLowDesireHardware(item)) score -= 100;
+  if (isTerabyteOwnBrand(title)) score += 30;
+  if (HIGH_DESIRE_HARDWARE_RX.test(title)) score += 25;
+  if (item?.category === 'Cadeiras') score += 18;
+  if (item?.category === 'Placas de Vídeo' || item?.category === 'Monitores' || item?.category === 'Processadores') score += 12;
+  if (item?.imageUrl) score += 8;
+  score += (Number(item?.discountPercent) || 0) * 0.6;
+  if (priceNum >= 120 && priceNum <= 3500) score += 10;
+  return score;
+}
+
 const CATEGORY_ORDER = [
   'Cadeiras',
   'Placas de Vídeo',
@@ -110,17 +138,10 @@ function buildInterleavedOrder(items) {
     buckets.get(cat).push(item);
   }
 
-  // Dentro de cada categoria, prioriza marcas próprias Terabyte (maior comissão) e depois melhor desconto
+  // Dentro de cada categoria, prioriza itens de alto desejo (RTX/RX, Cadeiras, 144Hz+, NVMe, Marcas Próprias)
+  // e rebaixa itens genéricos de baixo valor/conversão
   for (const arr of buckets.values()) {
-    arr.sort((a, b) => {
-      const ownA = isTerabyteOwnBrand(a.title) ? 1 : 0;
-      const ownB = isTerabyteOwnBrand(b.title) ? 1 : 0;
-      if (ownA !== ownB) return ownB - ownA;
-      const dA = Number(a.discountPercent) || 0;
-      const dB = Number(b.discountPercent) || 0;
-      if (dA !== dB) return dB - dA;
-      return (parseBRL(a.price) || 99999) - (parseBRL(b.price) || 99999);
-    });
+    arr.sort((a, b) => scoreTerabyteDesire(b) - scoreTerabyteDesire(a));
   }
 
   // Intercala 1 item por categoria por rodada (variedade real no Grupo VIP)
@@ -336,14 +357,19 @@ function formatDealObject(item, env = process.env) {
  */
 function getSpecificTerabyteDeal(categoryFilter = null, env = process.env) {
   loadTerabyteCatalog();
-  const pool = cachedInterleaved || [];
-  if (pool.length === 0) return null;
+  const fullPool = cachedInterleaved || [];
+  if (fullPool.length === 0) return null;
+
+  // Na rotação automática, filtra itens de baixo desejo (ex.: GT 210, fonte 200W, mouse R$ 6,99)
+  const curatedPool = fullPool.filter((it) => !isLowDesireHardware(it));
+  const pool = curatedPool.length > 0 ? curatedPool : fullPool;
 
   if (categoryFilter) {
     const normFilter = normalizeStr(categoryFilter);
     const matching = pool.filter((it) => normalizeStr(it.category).includes(normFilter));
-    if (matching.length === 0) return null;
-    const picked = matching[Math.floor(Math.random() * Math.min(matching.length, 6))];
+    const fallbackMatch = matching.length > 0 ? matching : fullPool.filter((it) => normalizeStr(it.category).includes(normFilter));
+    if (fallbackMatch.length === 0) return null;
+    const picked = fallbackMatch[Math.floor(Math.random() * Math.min(fallbackMatch.length, 6))];
     return formatDealObject(picked, env);
   }
 
@@ -411,5 +437,7 @@ module.exports = {
   getSpecificTerabyteDeal,
   searchTerabyteCatalog,
   upgradeTerabyteImageUrl,
-  isTerabyteOwnBrand
+  isTerabyteOwnBrand,
+  isLowDesireHardware,
+  scoreTerabyteDesire
 };

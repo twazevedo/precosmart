@@ -4,13 +4,21 @@ import DashboardStats from './components/DashboardStats';
 import PriceComparison from './components/PriceComparison';
 import BasketCalculator from './components/BasketCalculator';
 import StoreManager from './components/StoreManager';
+import PublicVitrine from './components/PublicVitrine';
 import QuoteModal from './components/QuoteModal';
 import ProductModal from './components/ProductModal';
 import HistoryModal from './components/HistoryModal';
 import { RefreshCw, AlertCircle, Sparkles } from 'lucide-react';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('compare');
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get('tab');
+      if (t === 'compare' || t === 'basket' || t === 'stores' || t === 'vitrine') return t;
+    } catch {}
+    return 'vitrine';
+  });
   const [comparisonData, setComparisonData] = useState({ products: [], stores: [] });
   const [stores, setStores] = useState([]);
   const [stats, setStats] = useState(null);
@@ -205,6 +213,8 @@ export default function App() {
             <DashboardStats comparisonData={comparisonData} stats={stats} />
 
             {/* Abas de Navegação */}
+            {activeTab === 'vitrine' && <PublicVitrine />}
+
             {activeTab === 'compare' && (
               <PriceComparison
                 comparisonData={comparisonData}

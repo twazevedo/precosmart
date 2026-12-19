@@ -141,6 +141,15 @@ function verifyAffiliateUrl(rawUrl, env = process.env) {
     return { ok: true };
   }
 
+  // Pichau (bloqueia se ainda não aprovado ou sem código oficial quando AFFILIATE_PICHAU estiver configurado)
+  if (host.includes('pichau.com.br')) {
+    const pichauCode = String(env.AFFILIATE_PICHAU || AFFILIATE.pichau || '').trim();
+    if (!pichauCode || (parsed.searchParams.get('utm_source') || '').trim() !== pichauCode) {
+      return { ok: false, reason: 'missing_affiliate_tag:pichau' };
+    }
+    return { ok: true };
+  }
+
   return { ok: true };
 }
 

@@ -12,6 +12,7 @@ const zlib = require('zlib');
 const { shortenUrl } = require('./linkShortener');
 const { isShopeeApiConfigured, getNextLiveExtraCommissionDeal, generateShortLink: generateShopeeShortLink } = require('./shopeeApi');
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
+const { buildShopeeCategoryFooter } = require('./shopeeCategories');
 const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 
 const SHOPEE_AFFILIATE_ID = process.env.AFFILIATE_SHOPEE || '18361251220';
@@ -249,6 +250,7 @@ function buildSmartShopeeCopy(p, shortUrl) {
   if (p.rating >= 4.5) proofParts.push(`⭐ *${p.rating.toFixed(1)}/5* (Verificado)`);
   proofParts.push(`🏪 ${p.shopName || 'Shopee Oficial'}`);
   const proofLine = `${proofParts.join(' • ')}\n`;
+  const catFooter = buildShopeeCategoryFooter({ category: p.category, title: p.title });
 
   return `${header}
 
@@ -257,7 +259,7 @@ function buildSmartShopeeCopy(p, shortUrl) {
 ${priceBlock}${proofLine}🎟️ _Ative seu cupom de Frete Grátis no App da Shopee!_
 
 👇 *PEGUE NO APP ANTES QUE ACABE:*
-🔗 ${shortUrl}
+🔗 ${shortUrl}${catFooter ? `\n\n${catFooter}` : ''}
 
 ⏳ _Poucas unidades nesse valor — pode subir a qualquer minuto!_`;
 }

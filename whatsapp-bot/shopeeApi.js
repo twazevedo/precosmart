@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const LRUCache = require('./lruCache');
 const { cleanText, cleanProductTitle, isForeignOrIncompatibleProduct } = require('./textSanitizer');
+const { buildShopeeCategoryFooter } = require('./shopeeCategories');
 const { getActivePromoEvent } = require('./configLoader');
 
 const SHOPEE_GRAPHQL_ENDPOINT = 'https://open-api.affiliate.shopee.com.br/graphql';
@@ -557,6 +558,7 @@ function buildLiveShopeeOfferCopy(p, shortUrl) {
   const couponTip = promoEvent.active
     ? `🎟️ _Ative os cupons ${promoEvent.tag} + Frete Grátis no App da Shopee!_`
     : `🎟️ _Ative o cupom de Frete Grátis no App da Shopee!_`;
+  const catFooter = buildShopeeCategoryFooter({ category: p.category || '', title: p.title });
 
   return `${header}
 
@@ -565,7 +567,7 @@ function buildLiveShopeeOfferCopy(p, shortUrl) {
 ${priceBlock}${proofLine}${couponTip}
 
 👇 *PEGUE NO APP ANTES QUE ACABE:*
-🔗 ${shortUrl}
+🔗 ${shortUrl}${catFooter ? `\n\n${catFooter}` : ''}
 
 ⏳ _Poucas unidades nesse valor — pode subir a qualquer minuto!_`;
 }

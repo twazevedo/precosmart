@@ -40,7 +40,65 @@ function getStandardImageConfig(env = process.env) {
   const maxPad = Math.floor(size * 0.12);
   const padding = clampInt(env.WA_IMAGE_PADDING, 0, maxPad, Math.min(DEFAULT_PADDING, maxPad));
   const quality = clampInt(env.WA_IMAGE_QUALITY, 70, 95, DEFAULT_QUALITY);
-  return { size, padding, quality };
+  const badgeEnv = String(env.WA_IMAGE_BADGE ?? 'true').trim().toLowerCase();
+  const showBadge = badgeEnv !== 'false' && badgeEnv !== '0' && badgeEnv !== 'off';
+  return { size, padding, quality, showBadge };
+}
+
+/**
+ * Extrai percentual de desconto real (10%–85%) a partir do texto/caption da oferta.
+ */
+function extractDiscountFromText(text) {
+  const s = String(text || '');
+  const m =
+    s.match(/\(\s*-?(\d{2})\s*%\s*OFF\s*\)/i) ||
+    s.match(/-(\d{2})\s*%\s*OFF/i) ||
+    s.match(/\b(\d{2})\s*%\s*(?:OFF|de\s+desconto)/i);
+  if (!m) return null;
+  const pct = parseInt(m[1], 10);
+  return Number.isFinite(pct) && pct >= 10 && pct <= 85 ? pct : null;
+}
+
+/**
+ * Gera camada SVG transparente com selo de desconto (topo direito) e marca discreta PreçoSmart (base direita).
+ */
+function buildBrandOverlaySvg(size, { discountPercent = null, showWatermark = true } = {}) {
+  const pct = Number.isFinite(Number(discountPercent)) ? Math.round(Number(discountPercent)) : null;
+  const hasDiscount = pct !== null && pct >= 10 && pct <= 85;
+  if (!hasDiscount && !showWatermark) return null;
+
+  const scale = size / 800;
+  const r = (n) => Math.round(n * scale);
+  const margin = r(18);
+
+  const badgeW = r(152);
+  const badgeH = r(46);
+  const badgeX = size - margin - badgeW;
+  const badgeY = margin;
+
+  const wmW = r(158);
+  const wmH = r(34);
+  const wmX = size - margin - wmW;
+  const wmY = size - margin - wmH;
+
+  return Buffer.from(`
+<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="psBadgeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF6B00"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+  </defs>
+  ${hasDiscount ? `
+  <rect x="${badgeX + r(2)}" y="${badgeY + r(3)}" width="${badgeW}" height="${badgeH}" rx="${r(23)}" fill="#000000" fill-opacity="0.24"/>
+  <rect x="${badgeX}" y="${badgeY}" width="${badgeW}" height="${badgeH}" rx="${r(23)}" fill="url(#psBadgeGrad)" stroke="#FFFFFF" stroke-width="${Math.max(2, r(2))}"/>
+  <text x="${badgeX + Math.round(badgeW / 2)}" y="${badgeY + r(31)}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${r(23)}" font-weight="900" fill="#FFFFFF">-${pct}% OFF</text>
+  ` : ''}
+  ${showWatermark ? `
+  <rect x="${wmX}" y="${wmY}" width="${wmW}" height="${wmH}" rx="${r(17)}" fill="#0B1220" fill-opacity="0.82" stroke="#FF7A00" stroke-opacity="0.85" stroke-width="${Math.max(1, r(1.5))}"/>
+  <text x="${wmX + Math.round(wmW / 2)}" y="${wmY + r(23)}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${r(16)}" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">⚡ Preço<tspan fill="#FF8A1F">Smart</tspan></text>
+  ` : ''}
+</svg>`);
 }
 
 function isValidImageBuffer(buf) {
@@ -139,6 +197,11 @@ async function standardizeWhatsAppImage(buf, options = {}) {
   const maxPad = Math.floor(size * 0.12);
   const padding = clampInt(options.padding, 0, maxPad, Math.min(cfg.padding, maxPad));
   const quality = clampInt(options.quality, 70, 95, cfg.quality);
+  const showBadge = options.showBadge !== undefined ? Boolean(options.showBadge) : cfg.showBadge;
+  const discountPercent = options.discountPercent ?? null;
+  const overlaySvg = showBadge
+    ? buildBrandOverlaySvg(size, { discountPercent, showWatermark: options.showWatermark !== false })
+    : null;
 
   // 1. Aplica orientação EXIF e remove transparência sobre branco
   const normalized = await sharp(buf, { failOn: 'none', limitInputPixels: 40000000 })
@@ -213,6 +276,14 @@ async function standardizeWhatsAppImage(buf, options = {}) {
       pipe = pipe.sharpen({ sigma: 0.6 });
     }
 
+    if (overlaySvg) {
+      const basePng = await pipe.png().toBuffer();
+      return await sharp(basePng)
+        .composite([{ input: overlaySvg, top: 0, left: 0 }])
+        .jpeg({ quality, progressive: true, mozjpeg: true, chromaSubsampling: '4:2:0' })
+        .toBuffer();
+    }
+
     return await pipe
       .jpeg({ quality, progressive: true, mozjpeg: true, chromaSubsampling: '4:2:0' })
       .toBuffer();
@@ -221,14 +292,24 @@ async function standardizeWhatsAppImage(buf, options = {}) {
   // 2B. Modo Fotográfico / Lifestyle / Banner Colorido
   // Se já for quase quadrado (ex.: 1000×950 ou 800×850), preenche 800×800 sem faixas laterais
   if (aspectRatio >= 0.86 && aspectRatio <= 1.16) {
-    return await sharp(normalized.data)
+    let pipe = sharp(normalized.data)
       .resize(size, size, {
         fit: 'cover',
         position: 'centre',
         kernel: 'lanczos3',
         withoutEnlargement: false
       })
-      .sharpen({ sigma: 0.6 })
+      .sharpen({ sigma: 0.6 });
+
+    if (overlaySvg) {
+      const basePng = await pipe.png().toBuffer();
+      return await sharp(basePng)
+        .composite([{ input: overlaySvg, top: 0, left: 0 }])
+        .jpeg({ quality, progressive: true, mozjpeg: true, chromaSubsampling: '4:2:0' })
+        .toBuffer();
+    }
+
+    return await pipe
       .jpeg({ quality, progressive: true, mozjpeg: true, chromaSubsampling: '4:2:0' })
       .toBuffer();
   }
@@ -250,8 +331,11 @@ async function standardizeWhatsAppImage(buf, options = {}) {
     .sharpen({ sigma: 0.6 })
     .toBuffer();
 
+  const layers = [{ input: foregroundBuf, gravity: 'centre' }];
+  if (overlaySvg) layers.push({ input: overlaySvg, top: 0, left: 0 });
+
   return await sharp(backdropBuf)
-    .composite([{ input: foregroundBuf, gravity: 'centre' }])
+    .composite(layers)
     .jpeg({ quality, progressive: true, mozjpeg: true, chromaSubsampling: '4:2:0' })
     .toBuffer();
 }
@@ -261,6 +345,8 @@ module.exports = {
   isValidImageBuffer,
   getStandardImageConfig,
   analyzeBorderBackground,
+  extractDiscountFromText,
+  buildBrandOverlaySvg,
   DEFAULT_SIZE,
   DEFAULT_PADDING,
   DEFAULT_QUALITY

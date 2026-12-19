@@ -532,13 +532,67 @@ app.get('/api/stats', (req, res) => {
 });
 
 // ==========================================
-// SERVIR FRONTEND REACT ESTÁTICO (SPA)
+// VITRINE PÚBLICA ("LINK NA BIO") — TERABYTE + 30 CATEGORIAS SHOPEE
 // ==========================================
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __serverFilename = fileURLToPath(import.meta.url);
 const __serverDirname = path.dirname(__serverFilename);
+const BOT_DATA_DIR = path.resolve(__serverDirname, '../../whatsapp-bot');
+
+function readBotJsonSafe(fileName, fallback) {
+  try {
+    const full = path.join(BOT_DATA_DIR, fileName);
+    if (!fs.existsSync(full)) return fallback;
+    return JSON.parse(fs.readFileSync(full, 'utf8'));
+  } catch (_) {
+    return fallback;
+  }
+}
+
+app.get('/api/vitrine', (req, res) => {
+  try {
+    const teraRaw = readBotJsonSafe('terabyteCatalog.json', { items: [], categoryCounts: {} });
+    const shpRaw = readBotJsonSafe('shopeeCategories.json', { categories: [] });
+    const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
+
+    const terabyteItems = (Array.isArray(teraRaw.items) ? teraRaw.items : []).map((it) => ({
+      productId: it.productId,
+      category: it.category,
+      title: it.title,
+      price: it.price,
+      oldPrice: it.oldPrice,
+      discountPercent: it.discountPercent,
+      imageUrl: it.imageUrl ? String(it.imageUrl).replace('/produto/m/', '/produto/g/') : null,
+      affiliateUrl: decorateAffiliateUrl(it.affiliateUrl || it.cleanUrl)
+    }));
+
+    res.json({
+      vipInviteUrl: `https://chat.whatsapp.com/${inviteCode}`,
+      terabyte: {
+        partnerId: teraRaw.partnerId || process.env.AFFILIATE_TERABYTE || '2043261',
+        tag: teraRaw.tag || process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte',
+        generatedAt: teraRaw.generatedAt || null,
+        totalProducts: terabyteItems.length,
+        categoryCounts: teraRaw.categoryCounts || {},
+        items: terabyteItems
+      },
+      shopeeCategories: {
+        commissionRate: shpRaw.commissionRate || '3%',
+        totalCategories: Array.isArray(shpRaw.categories) ? shpRaw.categories.length : 0,
+        categories: Array.isArray(shpRaw.categories) ? shpRaw.categories : []
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ==========================================
+// SERVIR FRONTEND REACT ESTÁTICO (SPA)
+// ==========================================
 const frontendDist = path.join(__serverDirname, '..', '..', 'frontend', 'dist');
 
 app.use(express.static(frontendDist));
