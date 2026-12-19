@@ -1,16 +1,16 @@
 import React from 'react';
 import {
-  Tag,
-  ShoppingCart,
-  BarChart3,
-  Store,
+  MessageCircle,
   PlusCircle,
   Sparkles,
-  Flame,
-  MessageCircle,
+  ArrowLeft,
 } from 'lucide-react';
 import { SITE_CONFIG } from '../config/siteConfig';
 
+/**
+ * Barra superior minimalista com a foto de perfil oficial enviada pelo usuário
+ * (`/images/precosmart-logo.png`), links discretos e um único CTA principal (Grupo VIP).
+ */
 export default function Navbar({
   activeTab,
   setActiveTab,
@@ -22,96 +22,113 @@ export default function Navbar({
   const isVitrine = activeTab === 'vitrine';
 
   return (
-    <header className="bg-[#0B1220] text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
+    <header className="sticky top-0 z-30 bg-[#090D1A]/95 backdrop-blur-md text-white border-b border-white/10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16 gap-3">
-          {/* Logo Tipográfica PreçoSmart */}
+        <div className="flex items-center justify-between h-16 gap-4">
+          {/* Foto de perfil oficial + nome da marca */}
           <button
             type="button"
-            className="flex items-center gap-2.5 text-left shrink-0"
+            className="flex items-center gap-3 shrink-0 group"
             onClick={() => setActiveTab('vitrine')}
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#FF7A00] to-amber-400 flex items-center justify-center text-[#0B1220] shadow-md shadow-orange-500/25">
-              <Tag className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-lg font-extrabold tracking-tight text-white">
-                Preço<span className="text-[#FF7A00]">Smart</span>
-              </span>
-              <span className="hidden lg:inline-block ml-2 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-orange-300 border border-orange-400/30">
-                {SITE_CONFIG.brandTagline}
-              </span>
-            </div>
+            <img
+              src={SITE_CONFIG.logoUrl}
+              alt={SITE_CONFIG.brandName}
+              className="w-9 h-9 rounded-full object-cover ring-1 ring-white/20 group-hover:ring-[#FF7A00] transition-all"
+            />
+            <span className="text-base font-extrabold tracking-tight text-white">
+              Preço<span className="text-[#FF7A00]">Smart</span>
+            </span>
           </button>
 
-          {/* Abas de Navegação */}
-          <nav aria-label="Navegação Principal" className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => setActiveTab('vitrine')}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition-all ${
-                activeTab === 'vitrine'
-                  ? 'bg-[#FF7A00] text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white hover:bg-white/10'
-              }`}
+          {/* Navegação enxuta e clean */}
+          {isVitrine ? (
+            <nav
+              aria-label="Seções da Vitrine"
+              className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300"
             >
-              <Flame className="w-4 h-4" />
-              <span>Vitrine</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('compare')}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
-                activeTab === 'compare'
-                  ? 'bg-emerald-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-white/10'
-              }`}
+              <a href="#ofertas" className="hover:text-white transition-colors">
+                Ofertas
+              </a>
+              <a href="#cupons" className="hover:text-white transition-colors">
+                Cupons
+              </a>
+              <a href="#departamentos" className="hover:text-white transition-colors">
+                Categorias
+              </a>
+              <a href="#transparencia" className="hover:text-white transition-colors">
+                Transparência
+              </a>
+              <button
+                type="button"
+                onClick={() => setActiveTab('compare')}
+                className="hover:text-white transition-colors"
+              >
+                Comparador
+              </button>
+            </nav>
+          ) : (
+            <nav
+              aria-label="Ferramentas de Comparação"
+              className="flex items-center gap-2 text-xs sm:text-sm font-medium"
             >
-              <BarChart3 className="w-4 h-4" />
-              <span className="hidden sm:inline">Comparar</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('vitrine')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Vitrine</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('compare')}
+                className={`px-3 py-1.5 rounded-full transition-colors ${
+                  activeTab === 'compare'
+                    ? 'bg-white text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                Comparar
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('basket')}
+                className={`px-3 py-1.5 rounded-full transition-colors inline-flex items-center gap-1.5 ${
+                  activeTab === 'basket'
+                    ? 'bg-white text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <span>Cesta</span>
+                {basketCount > 0 && (
+                  <span className="bg-[#FF7A00] text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center font-bold">
+                    {basketCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('stores')}
+                className={`px-3 py-1.5 rounded-full transition-colors ${
+                  activeTab === 'stores'
+                    ? 'bg-white text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                Lojas
+              </button>
+            </nav>
+          )}
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('basket')}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all relative ${
-                activeTab === 'basket'
-                  ? 'bg-emerald-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <ShoppingCart className="w-4 h-4" />
-              <span className="hidden md:inline">Cesta</span>
-              {basketCount > 0 && (
-                <span className="bg-emerald-400 text-slate-950 text-[11px] w-5 h-5 rounded-full flex items-center justify-center font-extrabold">
-                  {basketCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('stores')}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
-                activeTab === 'stores'
-                  ? 'bg-emerald-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Store className="w-4 h-4" />
-              <span className="hidden md:inline">Lojas</span>
-            </button>
-          </nav>
-
-          {/* Ação Rápida contextual: pública na Vitrine, admin nas abas internas */}
+          {/* Ação única à direita */}
           <div className="flex items-center gap-2 shrink-0">
             {isVitrine ? (
               <a
                 href={vipInviteUrl || SITE_CONFIG.defaultVipInviteUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-extrabold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm transition-all active:scale-95"
+                className="inline-flex items-center gap-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 py-2 text-xs sm:text-sm font-bold transition-colors"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>Grupo VIP</span>
@@ -121,17 +138,17 @@ export default function Navbar({
                 <button
                   type="button"
                   onClick={onOpenQuoteModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-all"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors"
                 >
-                  <PlusCircle className="w-4 h-4" />
+                  <PlusCircle className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Nova Cotação</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenProductModal}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-600 text-slate-200 hover:bg-white/10 transition-all"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full border border-white/20 text-slate-200 hover:bg-white/10 transition-colors"
                 >
-                  <Sparkles className="w-4 h-4 text-[#FF7A00]" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#FF7A00]" />
                   <span>Produto</span>
                 </button>
               </>

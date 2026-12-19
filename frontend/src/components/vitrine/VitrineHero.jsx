@@ -1,84 +1,66 @@
-import React from 'react';
-import {
-  Flame,
-  Search,
-  MessageCircle,
-  ShieldCheck,
-  Tag,
-  Store,
-  Package,
-  X,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { Search, MessageCircle, X } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
 
 /**
- * Cabeçalho principal (Hero) da Vitrine PreçoSmart com paleta Navy (#0B1220) + Laranja (#FF7A00),
- * busca global instantânea e contadores ao vivo das ofertas auditadas.
+ * Banner principal clean e minimalista (estilo loja moderna):
+ * - Usa o banner widescreen gerado em `/images/hero-banner.jpg` como fundo sutil
+ * - Título direto, subtítulo curto, busca única e botão principal Grupo VIP
+ * - Zero caixas de contadores ou badges competindo por atenção
  */
 export default function VitrineHero({
   vipInviteUrl,
   searchTerm,
   onSearchChange,
-  stats,
+  totalOffers = 0,
 }) {
-  const { hero } = SITE_CONFIG;
+  const { hero, logoUrl, heroBannerUrl, defaultVipInviteUrl } = SITE_CONFIG;
+  const [bannerError, setBannerError] = useState(false);
 
   return (
     <section
-      aria-label="Apresentação da Vitrine PreçoSmart"
-      className="relative overflow-hidden rounded-3xl bg-[#0B1220] text-white shadow-2xl border border-orange-500/25"
+      aria-label="Banner Principal PreçoSmart"
+      className="relative overflow-hidden rounded-3xl bg-[#090D1A] text-white"
     >
-      {/* Decorações sutis em gradiente (puro CSS, sem imagens pesadas) */}
+      {/* Imagem de fundo widescreen gerada sob medida */}
+      {!bannerError && (
+        <img
+          src={heroBannerUrl}
+          alt=""
+          aria-hidden="true"
+          onError={() => setBannerError(true)}
+          className="absolute inset-0 w-full h-full object-cover object-right opacity-85"
+        />
+      )}
+
+      {/* Gradiente suave à esquerda garantindo leitura impecável */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-24 -right-24 h-80 w-80 rounded-full bg-[#FF7A00]/20 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -bottom-28 -left-20 h-72 w-72 rounded-full bg-emerald-500/15 blur-3xl"
+        className="absolute inset-0 bg-gradient-to-r from-[#090D1A] via-[#090D1A]/85 to-[#090D1A]/25"
       />
 
-      <div className="relative z-10 p-6 sm:p-8 lg:p-10">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-          <div className="max-w-2xl">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF7A00]/15 border border-[#FF7A00]/40 px-3.5 py-1 text-xs font-bold uppercase tracking-wider text-orange-300">
-              <Flame className="w-3.5 h-3.5 text-[#FF7A00]" />
-              {hero.badge}
-            </span>
-
-            <h1 className="mt-4 text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight text-white">
-              {hero.title}
-            </h1>
-
-            <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
-              {hero.subtitle}
-            </p>
-          </div>
-
-          <div className="flex flex-col items-stretch sm:items-start lg:items-end gap-3 shrink-0">
-            <a
-              href={vipInviteUrl || SITE_CONFIG.defaultVipInviteUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] px-6 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-emerald-500/25 transition-all"
-            >
-              <MessageCircle className="w-5 h-5" />
-              <span>{hero.ctaLabel}</span>
-            </a>
-
-            <div className="inline-flex items-center justify-center gap-1.5 text-xs text-slate-300">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>
-                {stats?.validLinks || 0}/{stats?.totalLinks || 0} links verificados
-              </span>
-            </div>
-          </div>
+      <div className="relative z-10 px-6 py-10 sm:px-10 sm:py-14 lg:py-16 max-w-2xl">
+        <div className="flex items-center gap-2.5 text-xs font-semibold tracking-wider uppercase text-orange-300">
+          <img
+            src={logoUrl}
+            alt=""
+            className="w-5 h-5 rounded-full object-cover ring-1 ring-white/25"
+          />
+          <span>{hero.eyebrow}</span>
         </div>
 
-        {/* Barra de busca global (filtra ofertas, cupons e departamentos Shopee) */}
-        <div className="mt-7 flex flex-col md:flex-row items-stretch md:items-center gap-4">
+        <h1 className="mt-4 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] text-white">
+          {hero.title}
+        </h1>
+
+        <p className="mt-3 text-sm sm:text-base text-slate-300 max-w-xl leading-relaxed">
+          {hero.subtitle}
+        </p>
+
+        {/* Busca limpa integrada + CTA */}
+        <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
           <div className="relative flex-1">
-            <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               id="vitrine-global-search"
               type="text"
@@ -86,51 +68,36 @@ export default function VitrineHero({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={hero.searchPlaceholder}
               aria-label="Buscar ofertas, cupons e departamentos"
-              className="w-full rounded-2xl bg-white/10 border border-white/15 pl-12 pr-10 py-3.5 text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#FF7A00] focus:border-[#FF7A00] focus:bg-white/15 transition-all"
+              className="w-full rounded-full bg-white text-slate-900 placeholder-slate-400 pl-11 pr-9 py-3 text-sm shadow-lg focus:outline-none focus:ring-2 focus:ring-[#FF7A00]"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => onSearchChange('')}
                 aria-label="Limpar busca"
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
 
-          {/* Contadores rápidos ao vivo */}
-          <div className="grid grid-cols-3 gap-2.5 shrink-0">
-            <div className="rounded-2xl bg-white/5 border border-white/10 px-3.5 py-2.5 text-center">
-              <div className="flex items-center justify-center gap-1 text-xs text-orange-300 font-semibold">
-                <Package className="w-3.5 h-3.5" />
-                <span>Ofertas</span>
-              </div>
-              <div className="text-lg font-extrabold text-white mt-0.5">
-                {stats?.totalOffers || 0}
-              </div>
-            </div>
-            <div className="rounded-2xl bg-white/5 border border-white/10 px-3.5 py-2.5 text-center">
-              <div className="flex items-center justify-center gap-1 text-xs text-emerald-300 font-semibold">
-                <Tag className="w-3.5 h-3.5" />
-                <span>Cupons</span>
-              </div>
-              <div className="text-lg font-extrabold text-white mt-0.5">
-                {stats?.totalCoupons || 0}
-              </div>
-            </div>
-            <div className="rounded-2xl bg-white/5 border border-white/10 px-3.5 py-2.5 text-center">
-              <div className="flex items-center justify-center gap-1 text-xs text-sky-300 font-semibold">
-                <Store className="w-3.5 h-3.5" />
-                <span>Lojas</span>
-              </div>
-              <div className="text-lg font-extrabold text-white mt-0.5">
-                {stats?.totalStores || 0}
-              </div>
-            </div>
-          </div>
+          <a
+            href={vipInviteUrl || defaultVipInviteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-6 py-3 text-sm font-bold shadow-lg transition-colors shrink-0"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>{hero.ctaLabel}</span>
+          </a>
         </div>
+
+        {totalOffers > 0 && (
+          <p className="mt-4 text-xs text-slate-400">
+            {totalOffers} ofertas verificadas • Links oficiais de afiliado
+          </p>
+        )}
       </div>
     </section>
   );

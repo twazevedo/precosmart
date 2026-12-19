@@ -165,7 +165,7 @@ export default function App() {
   const isVitrine = activeTab === 'vitrine';
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-white flex flex-col font-sans">
       {/* Toast Flutuante */}
       {toast && (
         <div
@@ -297,12 +297,10 @@ export default function App() {
         product={selectedProductForHistory}
       />
 
-      {/* Rodapé */}
-      <footer className="border-t border-slate-200 bg-white py-5 mt-10 text-center text-xs text-slate-500">
-        <p className="font-semibold text-slate-700">{SITE_CONFIG.legal.copyright}</p>
-        <p className="mt-1 text-slate-400">
-          {SITE_CONFIG.legal.amazonDisclosure}
-        </p>
+      {/* Rodapé minimalista */}
+      <footer className="border-t border-slate-100 bg-white py-6 mt-12 text-center text-xs text-slate-400">
+        <p className="font-semibold text-slate-600">{SITE_CONFIG.legal.copyright}</p>
+        <p className="mt-1">{SITE_CONFIG.legal.amazonDisclosure}</p>
       </footer>
     </div>
   );

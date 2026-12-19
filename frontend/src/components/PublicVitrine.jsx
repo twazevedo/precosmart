@@ -9,9 +9,8 @@ import MultiStoreCatalogSection from './vitrine/MultiStoreCatalogSection';
 import ComplianceFooter from './vitrine/ComplianceFooter';
 
 /**
- * Página principal da Vitrine Web Pública PreçoSmart.
- * Consome `/api/vitrine` de forma independente (não depende do SQLite de comparação),
- * e orquestra os módulos reutilizáveis em `src/components/vitrine/`.
+ * Vitrine Web Clean do PreçoSmart — ordem pensada como loja real:
+ * Banner -> Lojas Parceiras -> Ofertas Selecionadas -> Cupons -> Categorias Shopee -> Transparência
  */
 export default function PublicVitrine({ onShowToast }) {
   const [data, setData] = useState(null);
@@ -24,13 +23,11 @@ export default function PublicVitrine({ onShowToast }) {
       setLoading(true);
       setError(null);
       const res = await fetch('/api/vitrine');
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       setData(json);
     } catch {
-      setError('Não foi possível carregar a Vitrine agora. Verifique se o servidor backend está ativo.');
+      setError('Não foi possível carregar as ofertas agora. Verifique se o servidor está ativo.');
     } finally {
       setLoading(false);
     }
@@ -42,37 +39,27 @@ export default function PublicVitrine({ onShowToast }) {
 
   if (loading && !data) {
     return (
-      <div className="py-24 text-center">
-        <RefreshCw className="w-10 h-10 text-[#FF7A00] animate-spin mx-auto mb-4" />
-        <h2 className="text-lg font-extrabold text-slate-900">
-          Carregando ofertas verificadas...
-        </h2>
-        <p className="text-xs text-slate-500 mt-1">
-          Validando links oficiais das lojas parceiras e cupons ativos
-        </p>
+      <div className="py-28 text-center">
+        <RefreshCw className="w-8 h-8 text-[#FF7A00] animate-spin mx-auto mb-3" />
+        <p className="text-sm font-medium text-slate-500">Carregando ofertas...</p>
       </div>
     );
   }
 
   if (error && !data) {
     return (
-      <div className="my-8 p-6 rounded-3xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div className="my-10 p-6 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <AlertCircle className="w-6 h-6 text-amber-600 shrink-0" />
-          <div>
-            <p className="text-sm font-bold">{error}</p>
-            <p className="text-xs text-amber-700 mt-0.5">
-              Rode o backend na porta 3001 para carregar os dados atualizados.
-            </p>
-          </div>
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <p className="text-sm font-medium">{error}</p>
         </div>
         <button
           type="button"
           onClick={loadVitrine}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs font-bold transition-colors shrink-0"
+          className="inline-flex items-center gap-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs font-bold shrink-0"
         >
-          <RefreshCw className="w-4 h-4" />
-          <span>Tentar Novamente</span>
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Tentar novamente</span>
         </button>
       </div>
     );
@@ -84,28 +71,25 @@ export default function PublicVitrine({ onShowToast }) {
   const partnerStores = data?.partnerStores || [];
   const shopeeCategories = data?.shopeeCategories?.categories || [];
 
-  const heroStats = {
-    totalOffers: terabyteItems.length + awinItems.length,
-    totalCoupons: coupons.length,
-    totalStores: new Set([
-      ...partnerStores.map((s) => s.name),
-      ...awinItems.map((i) => i.store),
-    ]).size,
-    validLinks: data?.linkAudit?.validLinks || 0,
-    totalLinks: data?.linkAudit?.totalLinks || 0,
-  };
-
   return (
-    <div className="space-y-8">
+    <div className="space-y-12 sm:space-y-14">
       <VitrineHero
         vipInviteUrl={data?.vipInviteUrl}
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
-        stats={heroStats}
+        totalOffers={terabyteItems.length + awinItems.length}
       />
 
       {SITE_CONFIG.sections.partnerStores && (
         <PartnerStoresStrip stores={partnerStores} />
+      )}
+
+      {SITE_CONFIG.sections.multiStoreCatalog && (
+        <MultiStoreCatalogSection
+          terabyteItems={terabyteItems}
+          awinItems={awinItems}
+          searchTerm={searchTerm}
+        />
       )}
 
       {SITE_CONFIG.sections.activeCoupons && (
@@ -119,15 +103,6 @@ export default function PublicVitrine({ onShowToast }) {
       {SITE_CONFIG.sections.shopeeDepartments && (
         <ShopeeDepartmentsSection
           categories={shopeeCategories}
-          commissionRate={data?.shopeeCategories?.commissionRate || '3%'}
-          searchTerm={searchTerm}
-        />
-      )}
-
-      {SITE_CONFIG.sections.multiStoreCatalog && (
-        <MultiStoreCatalogSection
-          terabyteItems={terabyteItems}
-          awinItems={awinItems}
           searchTerm={searchTerm}
         />
       )}

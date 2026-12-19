@@ -93,9 +93,9 @@ test('decorateAffiliateUrl + validateAffiliateUrl cobrem as 7 redes oficiais', (
   assert.equal(validateAffiliateUrl(bot, TEST_ENV).ok, true);
   assert.equal(validateAffiliateUrl('https://minhaloja.boticario.com.br/redirect/999999/', TEST_ENV).ok, false);
 
-  // Diretório de 8 lojas parceiras
+  // Diretório completo de lojas e marcas parceiras aprovadas do grupo
   const dir = buildPartnerStoreDirectory(TEST_ENV);
-  assert.equal(dir.length, 8);
+  assert.ok(dir.length >= 25, `Esperado >= 25 marcas parceiras, veio ${dir.length}`);
   for (const s of dir) {
     assert.equal(validateAffiliateUrl(s.url, TEST_ENV).ok, true, `Loja parceira inválida: ${s.id} -> ${s.url}`);
   }
@@ -110,7 +110,7 @@ test('buildVitrinePayload: 100% dos links de todas as seções passam na valida�
 
   assert.equal(payload.linkAudit.invalidDropped, 0, 'Nenhum link inválido deve ser descartado dos catálogos oficiais');
   assert.equal(payload.linkAudit.validLinks, payload.linkAudit.totalLinks);
-  assert.equal(payload.partnerStores.length, 8);
+  assert.ok(payload.partnerStores.length >= 25);
   assert.equal(payload.terabyte.items.length, 269);
   assert.equal(payload.shopeeCategories.categories.length, 30);
   assert.ok(payload.awinDeals.items.length >= 20, `Esperado >= 20 itens AWIN curados, veio ${payload.awinDeals.items.length}`);

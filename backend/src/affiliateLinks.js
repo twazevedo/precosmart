@@ -355,14 +355,19 @@ export function validateAffiliateUrl(rawUrl, env = process.env) {
 }
 
 /**
- * Diretório de 8 hubs oficiais de lojas parceiras (badges tipográficos, sem uso de logos registradas).
+ * Diretório completo de lojas e marcas parceiras oficiais do grupo (tipografia limpa, sem uso de logos registradas).
+ * Os 8 principais aparecem primeiro e os demais ficam disponíveis ao clicar em "+N marcas".
  * Todos os links passam por `decorateAffiliateUrl` para atribuição garantida.
  *
  * @param {NodeJS.ProcessEnv} [env=process.env]
  */
 export function buildPartnerStoreDirectory(env = process.env) {
   const cfg = getAffiliateConfig(env);
+  const awinHub = (mid, dest) =>
+    `https://www.awin1.com/cread.php?awinmid=${mid}&awinaffid=${cfg.awin}&clickref=precosmart_web&ued=${encodeURIComponent(dest)}`;
+
   const rawStores = [
+    // 8 principais em destaque
     {
       id: 'terabyte',
       name: 'TerabyteShop',
@@ -415,7 +420,7 @@ export function buildPartnerStoreDirectory(env = process.env) {
       badge: 'Via AWIN',
       accent: 'indigo',
       network: 'awin',
-      url: `https://www.awin1.com/cread.php?awinmid=17729&awinaffid=${cfg.awin}&clickref=precosmart_web&ued=${encodeURIComponent('https://www.kabum.com.br/promocao')}`,
+      url: awinHub(17729, 'https://www.kabum.com.br/promocao'),
     },
     {
       id: 'nike',
@@ -424,7 +429,7 @@ export function buildPartnerStoreDirectory(env = process.env) {
       badge: 'Via AWIN',
       accent: 'slate',
       network: 'awin',
-      url: `https://www.awin1.com/cread.php?awinmid=17652&awinaffid=${cfg.awin}&clickref=precosmart_web&ued=${encodeURIComponent('https://www.nike.com.br/nav/ofertas')}`,
+      url: awinHub(17652, 'https://www.nike.com.br/nav/ofertas'),
     },
     {
       id: 'boticario',
@@ -434,6 +439,51 @@ export function buildPartnerStoreDirectory(env = process.env) {
       accent: 'emerald',
       network: 'boticario',
       url: `https://minhaloja.boticario.com.br/redirect/${cfg.boticario}/?origin=boticario&utm_source=precosmart_web&utm_medium=vitrine`,
+    },
+
+    // Demais marcas parceiras aprovadas do grupo
+    { id: 'aliexpress', name: 'AliExpress', subtitle: 'Importados e gadgets', accent: 'rose', network: 'awin', url: awinHub(18879, 'https://pt.aliexpress.com/') },
+    { id: 'lg', name: 'LG Brasil', subtitle: 'TVs, monitores e linha branca', accent: 'slate', network: 'awin', url: awinHub(33061, 'https://www.lg.com/br') },
+    { id: 'stanley', name: 'Stanley Brasil', subtitle: 'Copos e garrafas térmicas', accent: 'amber', network: 'awin', url: awinHub(30599, 'https://www.stanley1913.com.br/') },
+    { id: 'olympikus', name: 'Olympikus', subtitle: 'Corrida e esportes', accent: 'sky', network: 'awin', url: awinHub(17698, 'https://www.olympikus.com.br/') },
+    { id: 'mizuno', name: 'Mizuno', subtitle: 'Tênis e performance', accent: 'indigo', network: 'awin', url: awinHub(51271, 'https://www.mizuno.com.br/') },
+    { id: 'puma', name: 'Puma Brasil', subtitle: 'Moda e calçados esportivos', accent: 'slate', network: 'awin', url: awinHub(32675, 'https://br.puma.com/') },
+    { id: 'underarmour', name: 'Under Armour', subtitle: 'Treino e corrida', accent: 'slate', network: 'awin', url: awinHub(18864, 'https://www.underarmour.com.br/') },
+    { id: 'decathlon', name: 'Decathlon', subtitle: 'Esportes e aventura', accent: 'sky', network: 'awin', url: awinHub(19296, 'https://www.decathlon.com.br/') },
+    { id: 'cea', name: 'C&A Brasil', subtitle: 'Moda e acessórios', accent: 'slate', network: 'awin', url: awinHub(17648, 'https://www.cea.com.br/') },
+    { id: 'lacoste', name: 'Lacoste', subtitle: 'Moda e calçados', accent: 'emerald', network: 'awin', url: awinHub(112756, 'https://www.lacoste.com/br/') },
+    { id: 'havaianas', name: 'Havaianas', subtitle: 'Chinelos e acessórios', accent: 'orange', network: 'awin', url: awinHub(119883, 'https://www.havaianas.com.br/') },
+    { id: 'clovis', name: 'Clovis Calçados', subtitle: 'Calçados para família', accent: 'amber', network: 'awin', url: awinHub(107702, 'https://www.clovis.com.br/') },
+    { id: 'hope', name: 'Hope Lingerie', subtitle: 'Moda íntima e praia', accent: 'rose', network: 'awin', url: awinHub(107039, 'https://www.hopelingerie.com.br/') },
+    { id: 'lego', name: 'LEGO Brasil', subtitle: 'Colecionáveis e presentes', accent: 'yellow', network: 'awin', url: awinHub(30511, 'https://www.lego.com/pt-br') },
+    { id: 'ninja', name: 'Shark-Ninja', subtitle: 'Eletroportáteis premium', accent: 'slate', network: 'awin', url: awinHub(106763, 'https://www.ninjabrasil.com.br/') },
+    { id: 'fossil', name: 'Fossil Brasil', subtitle: 'Relógios e acessórios', accent: 'amber', network: 'awin', url: awinHub(28169, 'https://www.fossil.com.br/') },
+    { id: 'giuliana', name: 'Giuliana Flores', subtitle: 'Flores e presentes', accent: 'rose', network: 'awin', url: awinHub(109198, 'https://www.giulianaflores.com.br/') },
+    { id: 'venancio', name: 'Drogaria Venâncio', subtitle: 'Saúde e cuidados', accent: 'emerald', network: 'awin', url: awinHub(47165, 'https://www.drogariavenancio.com.br/') },
+    { id: 'lauri', name: 'Lauri Esporte', subtitle: 'Running e artigos esportivos', accent: 'sky', network: 'awin', url: awinHub(118977, 'https://www.lauriesporte.com.br/') },
+    {
+      id: 'eudora',
+      name: 'Eudora',
+      subtitle: 'Beleza e perfumaria',
+      accent: 'indigo',
+      network: 'boticario',
+      url: `https://minhaloja.eudora.com.br/redirect/${cfg.boticario}/?origin=boticario&utm_source=precosmart_web&utm_medium=vitrine`,
+    },
+    {
+      id: 'qdb',
+      name: 'Quem Disse, Berenice?',
+      subtitle: 'Maquiagem e cuidados',
+      accent: 'rose',
+      network: 'boticario',
+      url: `https://minhaloja.quemdisseberenice.com.br/redirect/${cfg.boticario}/?origin=boticario&utm_source=precosmart_web&utm_medium=vitrine`,
+    },
+    {
+      id: 'ouiparis',
+      name: 'O.U.i Paris',
+      subtitle: 'Alta perfumaria',
+      accent: 'slate',
+      network: 'boticario',
+      url: `https://minhaloja.ouiparis.com/redirect/${cfg.boticario}/?origin=boticario&utm_source=precosmart_web&utm_medium=vitrine`,
     },
   ];
 

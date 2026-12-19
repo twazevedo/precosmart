@@ -6,10 +6,11 @@ Este guia foi feito para você evoluir o site aos poucos durante o curso de **An
 
 ## 1. Estrutura do Projeto
 
-- **`frontend/src/config/siteConfig.js`** → **Arquivo principal para personalizar o site:** textos do banner, link do Grupo VIP, ligar/desligar seções (`true` / `false`) e avisos legais.
+- **`frontend/public/images/`** → Imagens oficiais do site (`precosmart-logo.png` foto de perfil/logo, `favicon.png` ícone da aba e `hero-banner.jpg` banner do topo). Basta substituir mantendo o mesmo nome de arquivo para atualizar o visual.
+- **`frontend/src/config/siteConfig.js`** → **Arquivo principal para personalizar o site:** logo, banner, textos do topo, link do Grupo VIP, ligar/desligar seções (`true` / `false`) e avisos legais.
 - **`frontend/src/components/vitrine/`** → Cada seção visual em um arquivo separado:
-  - `VitrineHero.jsx` → Banner topo (Navy `#0B1220` + Laranja `#FF7A00`), busca global e contadores.
-  - `PartnerStoresStrip.jsx` → Faixa das 8 lojas parceiras verificadas.
+  - `VitrineHero.jsx` → Banner topo com `hero-banner.jpg`, logo circular oficial, busca global e CTA do Grupo VIP.
+  - `PartnerStoresStrip.jsx` → Faixa minimalista com 8 marcas em destaque + botão `+N marcas` para expandir todas as 30 lojas parceiras aprovadas (somente nomes tipográficos, sem logos registradas de terceiros).
   - `ActiveCouponsSection.jsx` → Cupons ativos com botão **Copiar** em 1 clique.
   - `ShopeeDepartmentsSection.jsx` → Os 30 departamentos oficiais da Shopee (`s.shopee.com.br`).
   - `MultiStoreCatalogSection.jsx` → Catálogo unificado (TerabyteShop + ofertas curadas AWIN) com filtros e ordenação.
