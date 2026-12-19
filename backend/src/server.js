@@ -4,7 +4,11 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import compression from 'compression';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { db, initDB } from './db.js';
+import { decorateAffiliateUrl } from './affiliateLinks.js';
+import { buildVitrinePayload } from './vitrineService.js';
 
 initDB();
 
@@ -76,7 +80,21 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors({ origin: ['https://precosmart.onrender.com', 'http://localhost:3000', 'http://localhost:5173'] }));
+const defaultCorsOrigins = [
+  'https://precosmart.onrender.com',
+  'https://precosmart-frontend.onrender.com',
+  'https://precosmart-b8pg.onrender.com',
+  'http://localhost:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+const envCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(cors({ origin: [...new Set([...defaultCorsOrigins, ...envCorsOrigins])] }));
 app.use(express.json({ limit: '1mb' }));
 
 // 🛡️ Função Sanitizadora de Entradas do Usuário (Anti-XSS / Limite de Tamanho)
@@ -197,52 +215,7 @@ app.delete('/api/stores/:id', (req, res) => {
   }
 });
 
-function decorateAffiliateUrl(rawUrl) {
-  const finalUrl = String(rawUrl || '').trim();
-  if (!finalUrl) return finalUrl;
-
-  const amzTag = process.env.AFFILIATE_AMAZON || 'precosmartapp-20';
-  const shpTag = process.env.AFFILIATE_SHOPEE || '18361251220';
-  const meliWord = process.env.AFFILIATE_ML || 'azs5603820';
-  const meliTool = process.env.AFFILIATE_ML_TOOL || '12773754';
-  const teraId = process.env.AFFILIATE_TERABYTE || '2043261';
-  const teraTag = process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte';
-
-  if (finalUrl.includes('terabyteshop.com') && teraId) {
-    try {
-      const u = new URL(finalUrl);
-      const currentP = u.searchParams.get('p');
-      if (currentP !== teraId) {
-        u.searchParams.delete('pl');
-        u.searchParams.set('p', teraId);
-        if (teraTag) u.searchParams.set('tag', teraTag);
-      } else if (teraTag && !u.searchParams.get('tag')) {
-        u.searchParams.set('tag', teraTag);
-      }
-      return u.toString();
-    } catch (_) {
-      return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'p=' + teraId + (teraTag ? '&tag=' + teraTag : '');
-    }
-  }
-
-  if (finalUrl.includes('amazon.com.br') && amzTag && !finalUrl.includes('tag=')) {
-    return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'tag=' + amzTag;
-  }
-  if (finalUrl.includes('shopee.com.br') && shpTag) {
-    // Preserva link curto oficial nativo s.shopee.com.br/XXXXXX gerado pela Open API
-    if (/^https?:\/\/s\.shopee\.com\.br\/[A-Za-z0-9]+(?:$|[?#])/i.test(finalUrl) && !finalUrl.includes('an_redir')) {
-      return finalUrl;
-    }
-    if (finalUrl.includes('s.shopee.com.br/an_redir') && finalUrl.includes(`affiliate_id=${shpTag}`)) {
-      return finalUrl;
-    }
-    return `https://s.shopee.com.br/an_redir?origin_link=${encodeURIComponent(finalUrl)}&affiliate_id=${shpTag}&sub_id=precosmart_web`;
-  }
-  if (finalUrl.includes('mercadolivre.com.br') && meliWord && !finalUrl.includes('matt_word=')) {
-    return finalUrl + (finalUrl.includes('?') ? '&' : '?') + 'matt_word=' + meliWord + '&matt_tool=' + meliTool;
-  }
-  return finalUrl;
-}
+// decorateAffiliateUrl agora centralizado em ./affiliateLinks.js (suporta as 7 redes)
 
 // ==========================================
 // COTAÇÕES / PREÇOS
@@ -532,58 +505,35 @@ app.get('/api/stats', (req, res) => {
 });
 
 // ==========================================
-// VITRINE PÚBLICA ("LINK NA BIO") — TERABYTE + 30 CATEGORIAS SHOPEE
+// VITRINE PÚBLICA ("LINK NA BIO") — 7 REDES COM AUDITORIA 100%
 // ==========================================
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 const __serverFilename = fileURLToPath(import.meta.url);
 const __serverDirname = path.dirname(__serverFilename);
-const BOT_DATA_DIR = path.resolve(__serverDirname, '../../whatsapp-bot');
-
-function readBotJsonSafe(fileName, fallback) {
-  try {
-    const full = path.join(BOT_DATA_DIR, fileName);
-    if (!fs.existsSync(full)) return fallback;
-    return JSON.parse(fs.readFileSync(full, 'utf8'));
-  } catch (_) {
-    return fallback;
-  }
-}
 
 app.get('/api/vitrine', (req, res) => {
   try {
-    const teraRaw = readBotJsonSafe('terabyteCatalog.json', { items: [], categoryCounts: {} });
-    const shpRaw = readBotJsonSafe('shopeeCategories.json', { categories: [] });
-    const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
+    const forceReload = req.query.refresh === '1' && process.env.NODE_ENV !== 'production';
+    const payload = buildVitrinePayload({ forceReload });
+    res.json(payload);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
-    const terabyteItems = (Array.isArray(teraRaw.items) ? teraRaw.items : []).map((it) => ({
-      productId: it.productId,
-      category: it.category,
-      title: it.title,
-      price: it.price,
-      oldPrice: it.oldPrice,
-      discountPercent: it.discountPercent,
-      imageUrl: it.imageUrl ? String(it.imageUrl).replace('/produto/m/', '/produto/g/') : null,
-      affiliateUrl: decorateAffiliateUrl(it.affiliateUrl || it.cleanUrl)
-    }));
-
+app.get('/api/vitrine/audit', (req, res) => {
+  try {
+    const payload = buildVitrinePayload();
     res.json({
-      vipInviteUrl: `https://chat.whatsapp.com/${inviteCode}`,
-      terabyte: {
-        partnerId: teraRaw.partnerId || process.env.AFFILIATE_TERABYTE || '2043261',
-        tag: teraRaw.tag || process.env.AFFILIATE_TERABYTE_TAG || 'precosterabyte',
-        generatedAt: teraRaw.generatedAt || null,
-        totalProducts: terabyteItems.length,
-        categoryCounts: teraRaw.categoryCounts || {},
-        items: terabyteItems
+      ok: payload.linkAudit.invalidDropped === 0,
+      updatedAt: payload.updatedAt,
+      linkAudit: payload.linkAudit,
+      counts: {
+        partnerStores: payload.partnerStores.length,
+        terabyte: payload.terabyte.totalProducts,
+        awinDeals: payload.awinDeals.totalProducts,
+        coupons: payload.coupons.totalCoupons,
+        shopeeCategories: payload.shopeeCategories.totalCategories,
       },
-      shopeeCategories: {
-        commissionRate: shpRaw.commissionRate || '3%',
-        totalCategories: Array.isArray(shpRaw.categories) ? shpRaw.categories.length : 0,
-        categories: Array.isArray(shpRaw.categories) ? shpRaw.categories : []
-      }
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
