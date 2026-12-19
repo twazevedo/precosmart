@@ -1,12 +1,12 @@
 # 🤖 PreçoSmart WhatsApp Engine v2.2
 
-Microsserviço 100% autônomo de alta performance para curadoria inteligente de ofertas, encurtamento automático 301 e distribuição multicanal de afiliados no WhatsApp e Telegram.
+Microsserviço 100% autônomo de alta performance para curadoria inteligente de ofertas, padronização visual 800×800 e distribuição de afiliados exclusivamente no WhatsApp.
 
 ---
 
 ## ⚡ Principais Capacidades (v2.2)
 
-- **Operação 100% Autônoma & Silenciosa:** Comandos de texto via WhatsApp foram totalmente desativados para blindagem absoluta de privacidade. O bot nunca responde conversas pessoais e envia ofertas exclusivamente em grupos autorizados (`@g.us`) e no canal do Telegram.
+- **Operação Exclusiva no WhatsApp:** O bot envia ofertas exclusivamente nos grupos VIP autorizados (`@g.us`), com controle anti-ban e modo noturno inteligente.
 - **Catálogo Shopee de 109.585 Produtos (`shopeeCatalog.js`):**
   - Armazenado em `shopeeFeedsData.tsv.gz` (`7,96 MB`) e indexado por `Uint32Array` com apenas `1,34 MB` de consumo de Heap V8.
   - **Curadoria Inteligente:** Prioriza automaticamente `21.182` produtos de desejo B2C com **Nota `>= 4.7`** e **Desconto Real `>= 15% OFF`**, gerando selos dinâmicos (*Menos de R$ 29*, *Metade do Preço*, *Campeão de Avaliações 5.0*, *Economia em R$* e parcelamento).

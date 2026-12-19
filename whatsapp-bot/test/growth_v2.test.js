@@ -1,5 +1,5 @@
 /**
- * @file growth_v2.test.js — Testes de !quero, Kit Terabyte 2×2, Cupons Awin, Selo MENOR PREÇO e Telegram Mirror
+ * @file growth_v2.test.js — Testes de !quero, Kit Terabyte 2×2, Cupons Awin e Selo MENOR PREÇO
  */
 'use strict';
 
@@ -9,8 +9,9 @@ const sharp = require('sharp');
 
 const { searchMultiStoreOffers, formatInstantSearchReply, checkSearchCooldown } = require('../instantSearch');
 const { generateTerabyteKitDeal, selectKitItems } = require('../kitBuilder');
+const fs = require('node:fs');
+const path = require('node:path');
 const { getActiveAwinVouchers, buildVoucherBulletinMessage } = require('../voucherBulletin');
-const { isTelegramMirrorConfigured, whatsappToTelegramHtml, mirrorToTelegram } = require('../telegramMirror');
 const { standardizeWhatsAppImage, isFlashBugOffer } = require('../imageStandardizer');
 const { validateOfferBeforeDispatch } = require('../offerValidator');
 const { loadSchedulesConfig } = require('../configLoader');
@@ -105,19 +106,9 @@ test('4. Detector de Preço Bug / Selo 🚨 MENOR PREÇO na imagem 800×800', as
   assert.ok(data[0] > 150 && data[0] > data[1] + 60, `Selo vermelho MENOR PREÇO esperado no topo esquerdo, veio RGB(${data[0]},${data[1]},${data[2]})`);
 });
 
-test('5. Telegram Mirror: desativado sem token, converte WhatsApp Markdown -> HTML preservando URLs com underscore e schedules completos', async () => {
-  assert.equal(isTelegramMirrorConfigured({ TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHANNEL_ID: '' }), false);
-  assert.equal(isTelegramMirrorConfigured({ TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_CHANNEL_ID: '@precosmart' }), true);
-
-  const skipped = await mirrorToTelegram({ text: 'Oferta teste', env: {} });
-  assert.equal(skipped.skipped, true);
-
-  const html = whatsappToTelegramHtml('🔥 *Oferta* _exclusiva_ de ~R$ 100~ com cupom `HYPERX10`\nhttps://example.com/a_b_c?matt_word=azs5603820');
-  assert.ok(html.includes('<b>Oferta</b>'));
-  assert.ok(html.includes('<i>exclusiva</i>'));
-  assert.ok(html.includes('<s>R$ 100</s>'));
-  assert.ok(html.includes('<code>HYPERX10</code>'));
-  assert.ok(html.includes('matt_word=azs5603820'), 'Não deve corromper underscores dentro de URLs');
+test('5. Operação exclusiva WhatsApp (sem módulos Telegram) e crons diários configurados', () => {
+  assert.equal(fs.existsSync(path.join(__dirname, '../telegramMirror.js')), false, 'telegramMirror.js deve estar removido');
+  assert.equal(fs.existsSync(path.join(__dirname, '../telegram.js')), false, 'telegram.js deve estar removido');
 
   const sched = loadSchedulesConfig(true);
   assert.ok(sched.dailyCrons.dailyMarketingPack);

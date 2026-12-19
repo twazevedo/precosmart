@@ -148,7 +148,6 @@ const { buildShopeeCategoriesShowcaseMessage, getAllShopeeCategories } = require
 const { searchMultiStoreOffers, formatInstantSearchReply, checkSearchCooldown } = require('./instantSearch');
 const { generateTerabyteKitDeal } = require('./kitBuilder');
 const { buildVoucherBulletinMessage } = require('./voucherBulletin');
-const { mirrorToTelegram, isTelegramMirrorConfigured } = require('./telegramMirror');
 const { generateTerabyteReelsVideo } = require('./terabyteReelsFactory');
 
 let sharp = null;
@@ -284,7 +283,6 @@ function buildDailyOwnerReportText() {
     `  • Imagens 800×800 + Selo % OFF: ✅ Ativo\n` +
     `  • TerabyteShop: ${teraSt.totalProducts} links (cursor #${teraSt.cursor + 1})\n` +
     `  • Shopee Categorias (3%): ${getAllShopeeCategories().length} departamentos ativos\n` +
-    `  • Canal Telegram Espelho: ${isTelegramMirrorConfigured() ? '✅ Ativo' : '⚪ Aguardando TELEGRAM_BOT_TOKEN'}\n` +
     `  • Mercado Livre API: ${mlSt.hasClientToken || mlSt.userTokenValid ? '✅ Ativa' : '⏳ Aguardando token'}`
   );
 }
@@ -551,17 +549,6 @@ async function executeQueuedDelivery(item) {
       defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
     }
     logEntry('SENT', `[${item.source || 'QUEUE'}] Oferta entregue em ${deliveredCount} grupo(s): ${item.title || keyword || 'Oferta'} | Fila restante: ${dispatchQueue.length}`);
-
-    // Espelhamento assíncrono opcional para Canal Público do Telegram (se configurado no .env)
-    if (isTelegramMirrorConfigured() && item.type !== 'video') {
-      mirrorToTelegram({ text: finalText, imageBuffer: imgPayload })
-        .then((tgRes) => {
-          if (tgRes && tgRes.ok) {
-            logEntry('TELEGRAM', `Espelhado no Canal Telegram (${tgRes.mode}): ${item.title || keyword || 'Oferta'}`);
-          }
-        })
-        .catch(() => {});
-    }
 
     try {
       const matchedAlerts = checkMatchingAlerts(finalText);

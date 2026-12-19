@@ -13,7 +13,7 @@
 [![MongoDB](https://img.shields.io/badge/MongoDB-Atlas_Resilient-47A248?style=for-the-badge&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
 
 <p align="center">
-  <b>Motor 100% autônomo com catálogo indexado de 136.114 produtos (109.585 Shopee + 26.529 AWIN/Multimarcas), Curadoria Inteligente de Desejo, Encurtamento 301 Automático e operação silenciosa 24/7 no WhatsApp e Telegram.</b>
+  <b>Motor 100% autônomo com catálogo indexado de 136.114 produtos (109.585 Shopee + 26.529 AWIN/Multimarcas + 269 TerabyteShop), Curadoria Inteligente de Desejo, Imagens 800×800 Padronizadas e operação 24/7 no WhatsApp.</b>
 </p>
 
 </div>
@@ -29,7 +29,7 @@ flowchart TD
     subgraph Catalogs ["1. Catálogos & Fontes em Tempo Real (136.114 Produtos)"]
         A1["Shopee Datafeed Binário (109.585 produtos em 1,34 MB Heap)"]
         A2["Catálogo AWIN & Multimarcas (26.529 produtos: Nike, KaBuM!, Stanley, Giuliana, etc.)"]
-        A3["Radar de Grupos WhatsApp & Canais Telegram (Espelhamento Automático)"]
+        A3["Radar de Grupos WhatsApp (Espelhamento Automático)"]
     end
 
     subgraph Engine ["2. Motor de Inteligência, Curadoria & Segurança"]
@@ -41,8 +41,8 @@ flowchart TD
     end
 
     subgraph Distribution ["3. Distribuição Multicanal 24/7"]
-        C1["Grupo VIP Oficial WhatsApp (Piloto Automático 12 min + Crons Diários)"]
-        C2["Canal Oficial Telegram (Transmissão Simultânea HD)"]
+        C1["Grupo VIP Oficial WhatsApp (Piloto Automático + Crons Diários)"]
+        C2["Vitrine Web Pública PreçoSmart (Terabyte + 30 Categorias Shopee)"]
         C3["App Nativo Android (PrecoSmart-Admin.apk) & API Blindada (X-API-Key)"]
     end
 
@@ -112,7 +112,7 @@ node --test test/security.test.js test/professional_audit.test.js test/mirror.te
 ## 🎨 Identidade Visual (Edição de Natal & Fim de Ano)
 
 Os arquivos oficiais de marca (finalizados no **Adobe Photoshop 2025**) estão versionados em [`assets/branding/`](assets/branding/):
-- [`assets/branding/precosmart_logo_natal_avatar.png`](assets/branding/precosmart_logo_natal_avatar.png) — Versão limpa para foto de perfil redonda (WhatsApp / Telegram / Instagram).
+- [`assets/branding/precosmart_logo_natal_avatar.png`](assets/branding/precosmart_logo_natal_avatar.png) — Versão limpa para foto de perfil redonda (WhatsApp / Instagram).
 - [`assets/branding/precosmart_logo_natal_selo.png`](assets/branding/precosmart_logo_natal_selo.png) — Versão com selo dourado `• ESPECIAL DE NATAL & FIM DE ANO •`.
 - [`assets/branding/precosmart_logo_natal_2025.psd`](assets/branding/precosmart_logo_natal_2025.psd) — Projeto editável em camadas do Adobe Photoshop 2025.
 

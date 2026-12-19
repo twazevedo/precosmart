@@ -32,7 +32,7 @@ services:
       timeout: 10s
       retries: 3
 
-  # 🤖 Robô de Ofertas & Automação Inteligente (WhatsApp + Telegram + Instagram)
+  # 🤖 Robô de Ofertas & Automação Inteligente (WhatsApp + Instagram)
   whatsapp-bot:
     build:
       context: ./whatsapp-bot
