@@ -45,6 +45,8 @@ class DispatchQueue {
       const t = setTimeout(r, ms);
       if (typeof t.unref === 'function') t.unref();
     }));
+    this.maxItemAgeMs = Number(options.maxItemAgeMs) || (4 * 60 * 60 * 1000);
+    this.maxPerCategory = Number(options.maxPerCategory) || 4;
 
     this.items = [];
     this.sentTimestamps = []; // timestamps das últimas entregas (janela deslizante de 1h)
@@ -117,15 +119,54 @@ class DispatchQueue {
     return oldest ? Math.max(5000, (oldest + 3600000) - now + 1000) : 60000;
   }
 
+  _computeItemScore(item) {
+    let score = 0;
+    if (item.force) score += 100;
+    if (item.isAllTimeLow) score += 60;
+    score += Math.min(80, Math.max(0, Number(item.discountPercent) || 0));
+    if (/pechinchou|nike_monitor|flash|brand_agent/i.test(String(item.source || ''))) score += 15;
+    if (item.couponCode || /cupom/i.test(String(item.text || ''))) score += 12;
+    return score;
+  }
+
+  _buildQueueSignature(item) {
+    const targetScope = Array.isArray(item.targetJids) && item.targetJids.length > 0
+      ? item.targetJids.slice().sort().join(',')
+      : (item.communityCategory || 'default');
+    const urlPart = String(item.url || '').trim().toLowerCase();
+    const titlePart = String(item.title || item.keyword || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 48);
+    if (urlPart.length > 12) return `${targetScope}|u:${urlPart}`;
+    if (titlePart.length > 8) return `${targetScope}|t:${titlePart}`;
+    return `${targetScope}|x:${String(item.text || '').slice(0, 60)}`;
+  }
+
+  pruneStale(now = Date.now()) {
+    if (!this.maxItemAgeMs || this.maxItemAgeMs <= 0) return 0;
+    const before = this.items.length;
+    this.items = this.items.filter((it) => {
+      if (!it) return false;
+      if (it.force) return true;
+      const age = now - (Number(it.enqueuedAt) || now);
+      return age <= this.maxItemAgeMs;
+    });
+    const removed = before - this.items.length;
+    if (removed > 0) {
+      this.log('QUEUE', `🧹 ${removed} oferta(s) expirada(s) removida(s) da fila para evitar atraso.`);
+      this._persist();
+    }
+    return removed;
+  }
+
   enqueue(rawItem, { priority = false, bypassLimit = false } = {}) {
     if (!rawItem) return { accepted: false, reason: 'item_vazio' };
+    this.pruneStale();
     const cfg = this.getConfig();
     const maxLimit = this.isNightQuietHours() ? (cfg.maxQueueNight || 10) : (cfg.maxQueueDay || 30);
-
-    if (!bypassLimit && !priority && this.items.length >= maxLimit) {
-      this.log('SKIP', `Fila cheia (${this.items.length}/${maxLimit}), descartando item para evitar atrasos.`);
-      return { accepted: false, reason: 'queue_full' };
-    }
 
     const normalized = {
       id: rawItem.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -141,6 +182,15 @@ class DispatchQueue {
       canonicalIds: Array.isArray(rawItem.canonicalIds) ? rawItem.canonicalIds : [],
       keyword: rawItem.keyword || rawItem.title || '',
       source: rawItem.source || 'generic',
+      discountPercent: Number(rawItem.discountPercent) || 0,
+      isAllTimeLow: Boolean(rawItem.isAllTimeLow),
+      communityCategory: rawItem.communityCategory || null,
+      targetJids: Array.isArray(rawItem.targetJids) ? rawItem.targetJids.filter(Boolean) : null,
+      mainGroupOnly: Boolean(rawItem.mainGroupOnly),
+      allowOwnInvite: Boolean(rawItem.allowOwnInvite),
+      skipQualityGate: Boolean(rawItem.skipQualityGate),
+      skipStandardizeImage: Boolean(rawItem.skipStandardizeImage),
+      poll: rawItem.poll || null,
       force: Boolean(rawItem.force),
       skipDedup: Boolean(rawItem.skipDedup),
       retries: Number(rawItem.retries || 0),
@@ -148,8 +198,74 @@ class DispatchQueue {
       enqueuedAt: rawItem.enqueuedAt || Date.now()
     };
 
-    if (!normalized.text.trim()) {
+    if (!normalized.text.trim() && normalized.type !== 'poll') {
       return { accepted: false, reason: 'empty_text' };
+    }
+
+    // 1. Deduplicação em fila: evita empilhar a mesma oferta vinda de fontes paralelas (Pechinchou + Mirror + Rotação)
+    if (!normalized.skipDedup && normalized.type !== 'poll') {
+      const incomingSig = this._buildQueueSignature(normalized);
+      const alreadyQueued = this.items.some((it) => {
+        if (!it || it.type === 'poll') return false;
+        if (this._buildQueueSignature(it) === incomingSig) return true;
+        if (normalized.canonicalIds.length > 0 && Array.isArray(it.canonicalIds) && it.canonicalIds.length > 0) {
+          return normalized.canonicalIds.some((cid) => it.canonicalIds.includes(cid));
+        }
+        return false;
+      });
+      if (alreadyQueued) {
+        return { accepted: false, reason: 'already_in_queue' };
+      }
+    }
+
+    const incomingScore = this._computeItemScore(normalized);
+
+    // 2. Proteção por categoria: nenhuma categoria sozinha pode monopolizar toda a fila
+    if (!bypassLimit && !priority && normalized.communityCategory && this.maxPerCategory > 0) {
+      const sameCatIndices = [];
+      for (let i = 0; i < this.items.length; i++) {
+        if (this.items[i]?.communityCategory === normalized.communityCategory && !this.items[i]?.force) {
+          sameCatIndices.push(i);
+        }
+      }
+      if (sameCatIndices.length >= this.maxPerCategory) {
+        // Só entra se tiver pontuação maior que o item mais fraco dessa mesma categoria (substituição inteligente)
+        let weakestIdx = sameCatIndices[0];
+        let weakestScore = this._computeItemScore(this.items[weakestIdx]);
+        for (const idx of sameCatIndices) {
+          const s = this._computeItemScore(this.items[idx]);
+          if (s < weakestScore) {
+            weakestScore = s;
+            weakestIdx = idx;
+          }
+        }
+        if (incomingScore > weakestScore) {
+          this.items.splice(weakestIdx, 1);
+        } else {
+          return { accepted: false, reason: 'category_queue_cap' };
+        }
+      }
+    }
+
+    // 3. Se fila global está cheia, promoções mais fortes substituem o item mais fraco (nunca perde promo boa!)
+    if (!bypassLimit && !priority && this.items.length >= maxLimit) {
+      let weakestIdx = -1;
+      let weakestScore = Infinity;
+      for (let i = 0; i < this.items.length; i++) {
+        if (this.items[i]?.force) continue;
+        const s = this._computeItemScore(this.items[i]);
+        if (s < weakestScore) {
+          weakestScore = s;
+          weakestIdx = i;
+        }
+      }
+      if (weakestIdx !== -1 && incomingScore > weakestScore + 5) {
+        this.items.splice(weakestIdx, 1);
+        this.log('QUEUE', `⚡ Fila otimizada: oferta mais forte (${normalized.discountPercent || 0}% OFF) substituiu item mais fraco.`);
+      } else {
+        this.log('SKIP', `Fila cheia (${this.items.length}/${maxLimit}), descartando item de menor prioridade para evitar sobrecarga.`);
+        return { accepted: false, reason: 'queue_full' };
+      }
     }
 
     if (priority) {
@@ -178,6 +294,8 @@ class DispatchQueue {
     this.workerRunning = true;
     try {
       while (!this.stopped && this.items.length > 0) {
+        this.pruneStale();
+        if (this.items.length === 0) break;
         const nextItem = this.items[0];
         if (!nextItem) {
           this.items.shift();
@@ -234,7 +352,10 @@ class DispatchQueue {
           if (result && result.delivered > 0) {
             const now = Date.now();
             this.lastSentAt = now;
-            this.sentTimestamps.push(now);
+            const sentCount = Math.min(2, Math.max(1, Number(result.delivered) || 1));
+            for (let s = 0; s < sentCount; s++) {
+              this.sentTimestamps.push(now);
+            }
             this.nextDelayMs = this.pickRandomDelayMs();
             this._persist();
           } else if (result && result.skipped) {

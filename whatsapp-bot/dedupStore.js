@@ -83,19 +83,20 @@ class DedupStore {
     return removed;
   }
 
-  buildKeys({ canonicalIds = [], keyword = '', rawText = '' } = {}) {
+  buildKeys({ canonicalIds = [], keyword = '', rawText = '', scope = '' } = {}) {
+    const prefix = scope ? `grp:${String(scope).trim().toLowerCase()}:` : '';
     const keys = [];
     if (Array.isArray(canonicalIds)) {
       for (const id of canonicalIds) {
-        if (id && String(id).trim()) keys.push(`id:${String(id).trim().toLowerCase()}`);
+        if (id && String(id).trim()) keys.push(`${prefix}id:${String(id).trim().toLowerCase()}`);
       }
     }
     if (keyword && String(keyword).trim().length > 8) {
       const nk = normalizeKey(keyword, 80);
-      if (nk.length > 6) keys.push(`kw:${nk}`);
+      if (nk.length > 6) keys.push(`${prefix}kw:${nk}`);
     }
     const fp = buildTextFingerprint(rawText);
-    if (fp) keys.push(fp);
+    if (fp) keys.push(`${prefix}${fp}`);
     return [...new Set(keys)];
   }
 

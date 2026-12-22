@@ -144,8 +144,76 @@ const SENSITIVE_PATHS = [
   '/api/groups',
   '/api/group-details',
   '/api/server-health',
-  '/api/debug-kabum'
+  '/api/debug-kabum',
+  '/api/category-agents',
+  '/api/admin-status',
+  '/api/analytics',
+  '/dashboard'
 ];
+
+// Proteção contra força bruta em rotas administrativas (bloqueia IP após 10 falhas em 15 min)
+const authFailureTracker = new Map();
+const AUTH_MAX_FAILURES = 10;
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+
+function getClientIp(req) {
+  return String((req && (req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress)) || 'unknown');
+}
+
+function getRequestCountry(req) {
+  const headers = (req && req.headers) || {};
+  const raw = headers['cf-ipcountry'] || headers['x-vercel-ip-country'] || headers['cloudfront-viewer-country'] || headers['x-country-code'] || '';
+  const code = String(raw).trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : null;
+}
+
+function checkAllowedCountry(req, envKey = 'ADMIN_ALLOWED_COUNTRIES', env = process.env) {
+  if (isLocalRequest(req)) return { allowed: true, country: null };
+  const rawList = String(env[envKey] || '').trim();
+  if (!rawList || rawList === '*') return { allowed: true, country: null };
+  const country = getRequestCountry(req);
+  if (!country) return { allowed: true, country: null };
+  const allowed = rawList.split(/[,;\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (allowed.length === 0 || allowed.includes(country)) {
+    return { allowed: true, country };
+  }
+  return { allowed: false, country, allowedList: allowed };
+}
+
+function isIpAuthLocked(ip, now = Date.now()) {
+  const rec = authFailureTracker.get(ip);
+  if (!rec) return false;
+  if (now > rec.resetAt) {
+    authFailureTracker.delete(ip);
+    return false;
+  }
+  return rec.count >= AUTH_MAX_FAILURES;
+}
+
+function recordAuthFailure(ip, now = Date.now()) {
+  if (!ip || ip === 'unknown') return 0;
+  if (authFailureTracker.size > 2000) {
+    for (const [k, v] of authFailureTracker.entries()) {
+      if (now > v.resetAt) authFailureTracker.delete(k);
+    }
+  }
+  const rec = authFailureTracker.get(ip);
+  if (!rec || now > rec.resetAt) {
+    authFailureTracker.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    return 1;
+  }
+  rec.count += 1;
+  authFailureTracker.set(ip, rec);
+  return rec.count;
+}
+
+function clearAuthFailures(ip) {
+  if (ip) authFailureTracker.delete(ip);
+}
+
+function resetAuthFailureTracker() {
+  authFailureTracker.clear();
+}
 
 function isSensitiveOrMutating(req) {
   const method = String((req && req.method) || 'GET').toUpperCase();
@@ -156,20 +224,36 @@ function isSensitiveOrMutating(req) {
 
 /**
  * Middleware de Autenticação para Endpoints Administrativos do Express.
+ * - Bloqueia país fora de ADMIN_ALLOWED_COUNTRIES quando atrás de Cloudflare/CDN.
+ * - Bloqueia força bruta após 10 falhas por IP em 15 minutos.
  * - Exige cabeçalho X-API-Key ou Authorization: Bearer <token>.
  * - Não aceita credenciais via query string (OWASP ASVS compliant).
  * - Bloqueia CSRF cross-origin mesmo vindo de loopback (127.0.0.1 / ::1).
  * - Exige X-API-Key em rotas mutáveis ou sensíveis mesmo em loopback quando há chave configurada.
  */
 function requireApiAuth(req, res, next) {
-  const ip = (req && (req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress)) || '';
+  const ip = getClientIp(req);
   const headers = (req && req.headers) || {};
   const origin = headers.origin || '';
   const fetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
 
+  // 0. Bloqueio geográfico (quando atrás de Cloudflare/CDN e ADMIN_ALLOWED_COUNTRIES configurado, ex: BR)
+  const geo = checkAllowedCountry(req, 'ADMIN_ALLOWED_COUNTRIES');
+  if (!geo.allowed) {
+    console.warn(`[ALERTA DE SEGURANÇA] Acesso administrativo bloqueado por país (${geo.country})! IP: ${ip} | Rota: ${req.originalUrl || req.url}`);
+    return res.status(403).json({ error: 'Acesso administrativo restrito por região.' });
+  }
+
+  // 0.5 Bloqueio anti-força-bruta por IP (nunca bloqueia loopback local)
+  if (!isLocalRequest(req) && isIpAuthLocked(ip)) {
+    console.warn(`[ALERTA DE SEGURANÇA] IP temporariamente bloqueado por tentativas inválidas repetidas: ${ip}`);
+    return res.status(429).json({ error: 'Muitas tentativas inválidas. Aguarde 15 minutos.' });
+  }
+
   // 1. Se chave válida foi fornecida via header HTTP, autoriza
   const clientKey = extractApiKey(req);
   if (isValidApiKey(clientKey)) {
+    clearAuthFailures(ip);
     return next();
   }
 
@@ -190,6 +274,7 @@ function requireApiAuth(req, res, next) {
     return next();
   }
 
+  recordAuthFailure(ip);
   console.warn(`[ALERTA DE SEGURANÇA] Tentativa de acesso não autorizado bloqueada! IP: ${ip} | Rota: ${req.originalUrl || req.url}`);
   return res.status(401).json({ error: 'Não autorizado. Forneça um cabeçalho X-API-Key válido.' });
 }
@@ -202,7 +287,13 @@ function securityHeaders(req, res, next) {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '0');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+  );
   res.removeHeader('X-Powered-By');
   next();
 }
@@ -232,6 +323,12 @@ module.exports = {
   isTrustedLocalOrigin,
   hasConfiguredMasterKey,
   resetMasterKeyCache,
+  checkAllowedCountry,
+  getRequestCountry,
+  isIpAuthLocked,
+  recordAuthFailure,
+  clearAuthFailures,
+  resetAuthFailureTracker,
   securityHeaders,
   maskSensitiveData
 };

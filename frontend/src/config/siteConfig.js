@@ -5,19 +5,26 @@
  */
 
 export const SITE_CONFIG = {
+  // Troque para 'padrao' depois do Natal para voltar ao visual neutro em segundos
+  theme: 'natal',
   brandName: 'PreçoSmart',
   brandTagline: 'Ofertas & Cupons',
   logoUrl: '/images/precosmart-logo.png',
-  heroBannerUrl: '/images/hero-banner.jpg',
+  heroBannerUrl: '/images/hero-banner-natal.jpg',
+
+  holidayBanner: {
+    enabled: true,
+    text: 'Especial de Natal • Ofertas e cupons verificados para seus presentes',
+  },
 
   // Link de fallback do Grupo VIP (a API /api/vitrine também retorna o link oficial)
   defaultVipInviteUrl: 'https://chat.whatsapp.com/Lo3ONNfAXVh5cEe2Pg6gM7',
 
   hero: {
-    eyebrow: 'Curadoria de Fim de Ano',
+    eyebrow: 'Especial de Natal • Fim de Ano',
     title: 'Melhores ofertas e cupons, direto na loja oficial.',
-    subtitle: 'Seleção verificada de hardware, tecnologia, moda e casa — sem poluição.',
-    searchPlaceholder: 'O que você está procurando?',
+    subtitle: 'Presentes e descontos verificados em hardware, tecnologia, moda e casa — sem poluição.',
+    searchPlaceholder: 'O que você está procurando para o Natal?',
     ctaLabel: 'Entrar no Grupo VIP',
   },
 
@@ -32,7 +39,7 @@ export const SITE_CONFIG = {
 
   catalog: {
     initialPageSize: 16,
-    pageStep: 16,
+    pageStep: 24,
   },
 
   // Avisos legais e transparência obrigatória dos programas de afiliados

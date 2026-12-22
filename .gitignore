@@ -31,6 +31,7 @@ whatsapp-bot/queueState.json
 whatsapp-bot/shopeeRotationState.json
 whatsapp-bot/tiktokRotationState.json
 whatsapp-bot/terabyteRotationState.json
+whatsapp-bot/categoryAgentsState.json
 whatsapp-bot/.ml_tokens.json
 
 # Logs & temp files
@@ -44,6 +45,9 @@ yarn-error.log*
 
 # Database & artifacts
 backend/data/*.sqlite*
+backend/data/*_cache.json
+backend/data/.pechinchou_sync_lock.json
+marketing/
 scratch/
 
 # Local utility scripts (Windows batch files)

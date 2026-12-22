@@ -1,55 +1,54 @@
 services:
-  # 🌐 Interface Web do Comparador (React + Nginx)
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: precosmart_frontend
-    restart: always
-    ports:
-      - "80:80"
-    depends_on:
-      - backend
-
-  # ⚙️ API REST & Comparador de Cestas (Express + SQLite)
+  # ⚙️ Site / Vitrine Web + API REST (Express + SQLite local permanente + Frontend estático)
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: precosmart_backend
+    container_name: precosmart_site
     restart: always
     ports:
       - "3001:3001"
     volumes:
       - ./backend/data:/app/data
+      - ./frontend/dist:/frontend/dist:ro
+      - ./whatsapp-bot:/whatsapp-bot:ro
     environment:
       - PORT=3001
       - NODE_ENV=production
+      - TZ=America/Sao_Paulo
+      - SITE_ALLOWED_COUNTRIES=BR
+      - ADMIN_ALLOWED_COUNTRIES=BR
+      - VITRINE_LIVE_INTERVAL_MINUTES=12
       - API_SECRET_KEY=${API_SECRET_KEY:?API_SECRET_KEY must be set}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3001/api/stats"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
 
-  # 🤖 Robô de Ofertas & Automação Inteligente (WhatsApp + Instagram)
+  # 🤖 Robô de Ofertas WhatsApp 24/7 (sessão e estados em disco permanente — sem MongoDB Atlas)
   whatsapp-bot:
     build:
       context: ./whatsapp-bot
       dockerfile: Dockerfile
-    container_name: precosmart_whatsapp_bot
+    container_name: precosmart_bot
     restart: always
+    # Exposto somente em loopback local (acesso ao /qr exclusivamente via túnel SSH)
     ports:
-      - "3002:3002"
+      - "127.0.0.1:10000:10000"
     env_file:
       - ./whatsapp-bot/.env
     volumes:
       - ./whatsapp-bot/session:/app/session
-      - ./whatsapp-bot/data:/app/data
+      - ./whatsapp-bot/logs:/app/logs
+      - ./backend/data:/backend/data
     depends_on:
       - backend
     environment:
+      - PORT=10000
       - NODE_ENV=production
       - TZ=America/Sao_Paulo
-      - BACKEND_API_URL=http://backend:3001/api
-      - API_SECRET_KEY=${API_SECRET_KEY:-}
+      - ENABLE_COMMUNITY_CATEGORY_AGENTS=true
+      - ADMIN_ALLOWED_COUNTRIES=BR
+      - ENABLE_AUTO_GIT_SYNC=false
+      - API_SECRET_KEY=${API_SECRET_KEY:?API_SECRET_KEY must be set}

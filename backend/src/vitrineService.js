@@ -14,6 +14,10 @@ import {
   getAffiliateConfig,
   validateAffiliateUrl,
 } from './affiliateLinks.js';
+import {
+  getAllBrandAgentLiveDeals,
+  getBrandAgentsStatus,
+} from './brandAgents.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BOT_DATA_DIR = path.resolve(__dirname, '../../whatsapp-bot');
@@ -21,6 +25,35 @@ const BOT_DATA_DIR = path.resolve(__dirname, '../../whatsapp-bot');
 const CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedPayload = null;
 let cachedAt = 0;
+let cachedFingerprint = '';
+let cachedFullCatalog = null;
+let cachedStoreCounts = [];
+let cachedCategoryCounts = [];
+
+const WATCHED_BOT_FILES = [
+  'awinDealsData.json',
+  'terabyteCatalog.json',
+  'shopeeCategories.json',
+  'config/stores.json',
+];
+
+function getBotFilesFingerprint() {
+  let maxMtime = 0;
+  const parts = [];
+  for (const rel of WATCHED_BOT_FILES) {
+    try {
+      const st = fs.statSync(path.join(BOT_DATA_DIR, rel));
+      parts.push(`${rel}:${Math.round(st.mtimeMs)}:${st.size}`);
+      if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+    } catch {
+      parts.push(`${rel}:0:0`);
+    }
+  }
+  return {
+    fingerprint: parts.join('|'),
+    latestBotUpdateIso: maxMtime > 0 ? new Date(maxMtime).toISOString() : null,
+  };
+}
 
 // Itens genéricos de baixo desejo na Terabyte: continuam pesquisáveis, apenas ficam atrás nos Destaques
 const LOW_DESIRE_HARDWARE_RX =
@@ -28,6 +61,32 @@ const LOW_DESIRE_HARDWARE_RX =
 
 const MAX_AWIN_CURATED = 120;
 const MAX_AWIN_PER_MERCHANT = 10;
+const VERIFY_PER_MERCHANT = 16;
+const CANDIDATE_POOL_PER_MERCHANT = 40;
+const IMAGE_OK_TTL_MS = 6 * 60 * 60 * 1000;
+const IMAGE_BAD_TTL_MS = 60 * 60 * 1000;
+const VERIFY_INTERVAL_MS = 60 * 60 * 1000;
+const KABUM_SYNTHETIC_S3_RX =
+  /^https?:\/\/images\.kabum\.com\.br\/produtos\/fotos\/\d+\/\d+_[gmp]\.jpe?g(?:\?.*)?$/i;
+const STANLEY_DEAD_FBITS_RX = /^https?:\/\/stanley\.fbitsstatic\.net\//i;
+const PUMA_PLACEHOLDER_BYTES = 49448;
+const PUMA_IMAGE_OVERRIDES = {
+  '530089': 'https://images.puma.net/images/530089/01/bv/fnd/PNA/',
+  '075487': 'https://images.puma.net/images/075487/01/fnd/IND/',
+  '022416': 'https://images.puma.net/images/022416/01/bv/fnd/PNA/',
+  '023745': 'https://images.puma.net/images/023745/01/bv/fnd/PNA/',
+};
+
+const PROBE_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+};
+
+const imageHealthCache = new Map();
+let lastImageVerificationAt = null;
+let lastImageVerificationMs = 0;
+let inFlightImageVerify = null;
 
 function readBotJsonSafe(relativePath, fallback) {
   try {
@@ -96,12 +155,365 @@ function formatExpiryBR(raw) {
   }
 }
 
-function cleanSafeImageUrl(url) {
+export function cleanSafeImageUrl(url) {
   const s = String(url || '').trim();
   if (!s || !/^https?:\/\//i.test(s)) return null;
+  if (KABUM_SYNTHETIC_S3_RX.test(s)) return null;
+  if (STANLEY_DEAD_FBITS_RX.test(s)) return null;
+  const pumaMatch = s.match(/^https?:\/\/images\.puma\.net\/images\/(\d+)\//i);
+  if (pumaMatch && PUMA_IMAGE_OVERRIDES[pumaMatch[1]]) {
+    return PUMA_IMAGE_OVERRIDES[pumaMatch[1]];
+  }
   return s
     .replace(/^http:\/\//i, 'https://')
+    .replace(/\s+/g, '%20')
     .replace('img.terabyteshop.com.br/produto/m/', 'img.terabyteshop.com.br/produto/g/');
+}
+
+export function getCachedImageHealth(url, nowMs = Date.now()) {
+  const entry = imageHealthCache.get(url);
+  if (!entry) return null;
+  const ttl = entry.ok ? IMAGE_OK_TTL_MS : IMAGE_BAD_TTL_MS;
+  if (nowMs - entry.checkedAt >= ttl) {
+    imageHealthCache.delete(url);
+    return null;
+  }
+  return entry;
+}
+
+export function setImageHealthCacheEntries(entries, nowMs = Date.now()) {
+  if (!entries) return;
+  const pairs = entries instanceof Map ? entries.entries() : Object.entries(entries);
+  for (const [url, ok] of pairs) {
+    const clean = String(url || '').trim();
+    if (!clean) continue;
+    imageHealthCache.set(clean, { ok: Boolean(ok), checkedAt: nowMs });
+  }
+}
+
+export function clearImageHealthCache() {
+  imageHealthCache.clear();
+  lastImageVerificationAt = null;
+  lastImageVerificationMs = 0;
+}
+
+function normalizeMerchantCategory(rawCategory, title, storeName) {
+  const first = String(rawCategory || 'Ofertas').split('>')[0].trim() || 'Ofertas';
+  const lowFirst = first.toLowerCase();
+  const lowTitle = String(title || '').toLowerCase();
+  const lowStore = String(storeName || '').toLowerCase();
+
+  // Traduz categorias em inglês comuns do feed AliExpress e evita exibir slug cru de loja como categoria
+  const englishCategoryMap = {
+    "women's clothing": 'Moda Feminina',
+    "men's clothing": 'Moda Masculina',
+    'sports & entertainment': 'Esporte & Lazer',
+    'consumer electronics': 'Eletrônicos',
+    'computer & office': 'Informática',
+    'home & garden': 'Casa e Jardim',
+    'beauty & health': 'Saúde & Beleza',
+    'shoes': 'Calçados & Sneakers',
+  };
+  if (englishCategoryMap[lowFirst]) return englishCategoryMap[lowFirst];
+
+  const isStoreSlug =
+    lowFirst === lowStore ||
+    (lowFirst === 'mizuno' && lowStore.includes('mizuno')) ||
+    (lowFirst === 'lg' && lowStore.includes('lg')) ||
+    (lowFirst === 'clovis' && lowStore.includes('clovis')) ||
+    (lowFirst === 'lego' && lowStore.includes('lego')) ||
+    (lowFirst === 'stanley' && lowStore.includes('stanley'));
+
+  if (!isStoreSlug) return first;
+
+  if (lowStore.includes('mizuno')) {
+    if (/\b(t[eê]nis|chinelo|slide|chuteira|bota|cal[cç]ado|sand[aá]lia)\b/i.test(lowTitle)) {
+      return 'Calçados & Sneakers';
+    }
+    return 'Esporte & Treino';
+  }
+
+  if (lowStore.includes('clovis')) {
+    if (/\b(bolsa|mochila|carteira|cinto|meia)\b/i.test(lowTitle)) {
+      return 'Acessórios & Bolsas';
+    }
+    return 'Calçados & Sneakers';
+  }
+
+  if (lowStore.includes('lego')) {
+    return 'Brinquedos & Colecionáveis';
+  }
+
+  if (lowStore.includes('stanley')) {
+    return 'Térmicos & Garrafas';
+  }
+
+  if (lowStore.includes('lg')) {
+    if (/\b(ar[- ]?condicionado|split|inverter|cassete)\b/i.test(lowTitle)) {
+      return 'Ar-Condicionado & Clima';
+    }
+    return 'Eletrônicos & Eletrodomésticos';
+  }
+
+  return 'Ofertas';
+}
+
+function buildDedupeKey(rawItem) {
+  return String(rawItem?.title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    // Remove variações avulsas de tamanho (vestuário/calçados) para não repetir o mesmo item em 4 tamanhos
+    .replace(/\b(?:tam(?:anho)?\.?\s*)?(?:pp|p|m|g|gg|xg|xgg|eg|egg|xs|xl|xxl|unico)\b/g, ' ')
+    .replace(/(?<=\s|^)(?:3[3-9]|4[0-8])(?=\s|$)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function collectApprovedAwinMerchants(env = process.env) {
+  const storesCfg = readBotJsonSafe('config/stores.json', { awinMerchants: [] });
+  return (Array.isArray(storesCfg.awinMerchants) ? storesCfg.awinMerchants : []).filter((m) => {
+    if (!m || m.enabled === false) return false;
+    return m.approvedEnvVar ? env[m.approvedEnvVar] === 'true' : m.approved !== false;
+  });
+}
+
+function buildMerchantCandidates(m, rawList, cfg, env, { checkHealthCache = true, nowMs = Date.now(), imageAudit = null } = {}) {
+  const candidates = [];
+  const seenKey = new Set();
+  const seenImage = new Set();
+
+  for (const rawItem of rawList) {
+    if (!rawItem || !rawItem.title) continue;
+    const imageUrl = cleanSafeImageUrl(rawItem.imageUrl);
+    if (!imageUrl) {
+      if (imageAudit) imageAudit.missingImageFiltered += 1;
+      continue;
+    }
+
+    if (checkHealthCache) {
+      const health = getCachedImageHealth(imageUrl, nowMs);
+      if (health && health.ok === false) {
+        if (imageAudit) imageAudit.brokenImageFiltered += 1;
+        continue;
+      }
+    }
+
+    const priceNum = parseBRL(rawItem.priceCurrent || rawItem.price);
+    if (!priceNum || priceNum <= 0) continue;
+
+    const oldPriceNum = parseBRL(rawItem.priceOriginal || rawItem.oldPrice);
+    const rawDiscount = parseInt(String(rawItem.discount || '').replace(/[^0-9]/g, ''), 10) || 0;
+    const discountPercent =
+      rawDiscount > 0 && rawDiscount <= 85
+        ? rawDiscount
+        : oldPriceNum > priceNum
+          ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100)
+          : 0;
+
+    const dedupeKey = buildDedupeKey(rawItem) || String(rawItem.title).toLowerCase().slice(0, 48);
+    if (seenKey.has(dedupeKey) || seenImage.has(imageUrl)) {
+      if (imageAudit) imageAudit.duplicateFiltered += 1;
+      continue;
+    }
+
+    const rawLink =
+      rawItem.deeplinkTracking ||
+      (rawItem.deeplink
+        ? `https://www.awin1.com/cread.php?awinmid=${m.mid}&awinaffid=${cfg.awin}&clickref=precosmart_web&ued=${encodeURIComponent(rawItem.deeplink)}`
+        : '');
+    const affiliateUrl = decorateAffiliateUrl(rawLink, env);
+    const check = validateAffiliateUrl(affiliateUrl, env);
+    if (!check.ok) continue;
+
+    seenKey.add(dedupeKey);
+    seenImage.add(imageUrl);
+    candidates.push({
+      id: `awin_${m.brandKey}_${rawItem.id || candidates.length}`,
+      productId: String(rawItem.id || ''),
+      store: m.name,
+      storeKey: m.brandKey,
+      network: 'awin',
+      category: normalizeMerchantCategory(rawItem.categories, rawItem.title, m.name),
+      title: String(rawItem.title).trim(),
+      price: formatBRL(priceNum),
+      priceNum,
+      oldPrice: oldPriceNum > priceNum ? formatBRL(oldPriceNum) : null,
+      oldPriceNum: oldPriceNum > priceNum ? oldPriceNum : 0,
+      discountPercent,
+      isLowDesire: priceNum < 15 && discountPercent < 25,
+      isAwinFeed: rawItem.source === 'awin_feed',
+      imageUrl,
+      affiliateUrl,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    const okA = getCachedImageHealth(a.imageUrl, nowMs)?.ok === true ? 1 : 0;
+    const okB = getCachedImageHealth(b.imageUrl, nowMs)?.ok === true ? 1 : 0;
+    if (okA !== okB) return okB - okA;
+    const feedDiff = (b.isAwinFeed ? 1 : 0) - (a.isAwinFeed ? 1 : 0);
+    if (feedDiff !== 0) return feedDiff;
+    return (b.discountPercent || 0) - (a.discountPercent || 0);
+  });
+
+  return candidates;
+}
+
+async function probeImageUrl(url, timeoutMs = 5000) {
+  // Segurança contratual: nunca disparar probe automatizado contra domínios da TerabyteShop (Cláusula 8.7)
+  if (!url || /terabyteshop\.com\.br/i.test(url)) return true;
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(url, {
+      method: 'HEAD',
+      headers: PROBE_HEADERS,
+      redirect: 'follow',
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const ct = res.headers.get('content-type') || '';
+    const contentLen = parseInt(res.headers.get('content-length') || '0', 10);
+    if (/images\.puma\.net/i.test(url) && contentLen === PUMA_PLACEHOLDER_BYTES) {
+      return false;
+    }
+    if (res.ok && (!ct || ct.startsWith('image/'))) return true;
+  } catch {
+    // Tenta fallback GET com Range curto antes de marcar como quebrada
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { ...PROBE_HEADERS, Range: 'bytes=0-63' },
+      redirect: 'follow',
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const ct = res.headers.get('content-type') || '';
+    return res.ok && (!ct || ct.startsWith('image/'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifica ao vivo as URLs de imagem apenas das lojas AWIN aprovadas
+ * (parando cedo por loja assim que `maxPerMerchant` imagens saudáveis forem confirmadas).
+ */
+export async function verifyAwinVitrineImages({
+  env = process.env,
+  now = new Date(),
+  maxPerMerchant = VERIFY_PER_MERCHANT,
+  concurrency = 12,
+} = {}) {
+  if (inFlightImageVerify) return inFlightImageVerify;
+
+  inFlightImageVerify = (async () => {
+    const nowMs = now.getTime();
+    const cfg = getAffiliateConfig(env);
+    const approvedMerchants = collectApprovedAwinMerchants(env);
+    const awinRaw = readBotJsonSafe('awinDealsData.json', {});
+
+    const buckets = [];
+    for (const m of approvedMerchants) {
+      const rawList = Array.isArray(awinRaw[m.dataKey]) ? awinRaw[m.dataKey] : [];
+      if (rawList.length === 0) continue;
+      const pool = buildMerchantCandidates(m, rawList, cfg, env, {
+        checkHealthCache: false,
+        nowMs,
+      }).slice(0, CANDIDATE_POOL_PER_MERCHANT);
+
+      if (pool.length === 0) continue;
+      const confirmedOk = pool.filter((it) => getCachedImageHealth(it.imageUrl, nowMs)?.ok === true).length;
+      if (confirmedOk >= maxPerMerchant) continue;
+
+      const uncached = pool.filter((it) => !getCachedImageHealth(it.imageUrl, nowMs));
+      if (uncached.length > 0) {
+        buckets.push({
+          store: m.name,
+          okCount: confirmedOk,
+          queue: uncached,
+          cursor: 0,
+        });
+      }
+    }
+
+    let checked = 0;
+    let ok = 0;
+    let broken = 0;
+    let nextBucketIdx = 0;
+
+    function takeNextTask() {
+      for (let attempts = 0; attempts < buckets.length; attempts += 1) {
+        const b = buckets[nextBucketIdx % buckets.length];
+        nextBucketIdx += 1;
+        if (b.okCount >= maxPerMerchant) continue;
+        if (b.cursor >= b.queue.length) continue;
+        const item = b.queue[b.cursor];
+        b.cursor += 1;
+        return { bucket: b, item };
+      }
+      return null;
+    }
+
+    const workers = Array.from({ length: Math.min(concurrency, Math.max(1, buckets.length * 2)) }, async () => {
+      while (true) {
+        const task = takeNextTask();
+        if (!task) break;
+        const { bucket, item } = task;
+        if (bucket.okCount >= maxPerMerchant) continue;
+        const isOk = await probeImageUrl(item.imageUrl);
+        imageHealthCache.set(item.imageUrl, { ok: isOk, checkedAt: Date.now() });
+        checked += 1;
+        if (isOk) {
+          ok += 1;
+          bucket.okCount += 1;
+        } else {
+          broken += 1;
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    lastImageVerificationAt = new Date().toISOString();
+    lastImageVerificationMs = Date.now();
+    clearVitrineCache();
+    return { checked, ok, broken, checkedAt: lastImageVerificationAt };
+  })().finally(() => {
+    inFlightImageVerify = null;
+  });
+
+  return inFlightImageVerify;
+}
+
+export async function getVerifiedVitrinePayload({
+  forceReload = false,
+  env = process.env,
+  now = new Date(),
+  waitTimeoutMs = 12000,
+} = {}) {
+  const nowMs = now.getTime();
+  const stale = !lastImageVerificationMs || nowMs - lastImageVerificationMs >= VERIFY_INTERVAL_MS;
+
+  if (forceReload || stale) {
+    const verifyPromise = verifyAwinVitrineImages({ env, now }).catch(() => null);
+    let timer;
+    await Promise.race([
+      verifyPromise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, waitTimeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  return buildVitrinePayload({ forceReload, env, now });
 }
 
 function registerAudit(audit, network, ok) {
@@ -128,7 +540,16 @@ function registerAudit(audit, network, ok) {
  */
 export function buildVitrinePayload({ forceReload = false, env = process.env, now = new Date() } = {}) {
   const nowMs = now.getTime();
-  if (!forceReload && cachedPayload && nowMs - cachedAt < CACHE_TTL_MS) {
+  const { fingerprint: botFp, latestBotUpdateIso } = getBotFilesFingerprint();
+  const liveSnap = getAllBrandAgentLiveDeals(env);
+  const currentFingerprint = `${botFp}|live:${liveSnap.lastSweepMs}:${liveSnap.items.length}`;
+
+  if (
+    !forceReload &&
+    cachedPayload &&
+    cachedFingerprint === currentFingerprint &&
+    nowMs - cachedAt < CACHE_TTL_MS
+  ) {
     return cachedPayload;
   }
 
@@ -143,20 +564,34 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
     auditedAt: now.toISOString(),
   };
 
-  // 1. Diretório de 8 lojas parceiras
+  const imageAudit = {
+    missingImageFiltered: 0,
+    brokenImageFiltered: 0,
+    duplicateFiltered: 0,
+    verifiedImagesCount: 0,
+    checkedAt: lastImageVerificationAt,
+  };
+
+  // 1. Diretório de lojas parceiras aprovadas
   const partnerStores = buildPartnerStoreDirectory(env).filter((store) => {
     const check = validateAffiliateUrl(store.url, env);
     registerAudit(audit, check.network, check.ok);
     return check.ok;
   });
 
-  // 2. Catálogo TerabyteShop (269 produtos individuais)
+  // 2. Catálogo TerabyteShop (somente produtos com foto oficial; JSON do bot permanece intacto)
   const teraRaw = readBotJsonSafe('terabyteCatalog.json', { items: [], categoryCounts: {} });
   const terabyteItems = [];
   const terabyteCategoryCounts = {};
 
   for (const it of Array.isArray(teraRaw.items) ? teraRaw.items : []) {
     if (!it || !it.title) continue;
+    const imageUrl = cleanSafeImageUrl(it.imageUrl);
+    if (!imageUrl) {
+      imageAudit.missingImageFiltered += 1;
+      continue;
+    }
+
     const affiliateUrl = decorateAffiliateUrl(it.affiliateUrl || it.cleanUrl, env);
     const check = validateAffiliateUrl(affiliateUrl, env);
     registerAudit(audit, check.network, check.ok);
@@ -188,84 +623,49 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
       oldPriceNum: oldPriceNum > priceNum ? oldPriceNum : 0,
       discountPercent,
       isLowDesire,
-      imageUrl: cleanSafeImageUrl(it.imageUrl),
+      imageUrl,
       affiliateUrl,
     });
   }
 
   // 3. Lojas aprovadas AWIN (para produtos e cupons)
-  const storesCfg = readBotJsonSafe('config/stores.json', { awinMerchants: [] });
-  const approvedMerchants = (Array.isArray(storesCfg.awinMerchants) ? storesCfg.awinMerchants : []).filter((m) => {
-    if (!m || m.enabled === false) return false;
-    return m.approvedEnvVar ? env[m.approvedEnvVar] === 'true' : m.approved !== false;
-  });
+  const approvedMerchants = collectApprovedAwinMerchants(env);
   const approvedByMid = new Map(approvedMerchants.map((m) => [String(m.mid), m]));
 
-  // 4. Ofertas curadas AWIN (até 120 itens, máx. 10 por loja para diversidade visual)
+  // 4. Todos os produtos válidos AWIN (sem teto artificial) + amostra curada de até 120 itens
   const awinRaw = readBotJsonSafe('awinDealsData.json', {});
   const awinCandidatesByMerchant = [];
+  const allAwinBuckets = [];
+  let maxBucketLen = 0;
 
   for (const m of approvedMerchants) {
     const arr = Array.isArray(awinRaw[m.dataKey]) ? awinRaw[m.dataKey] : [];
     if (arr.length === 0) continue;
 
-    const validForMerchant = [];
-    const seenTitle = new Set();
-
-    for (const rawItem of arr) {
-      if (!rawItem || !rawItem.title) continue;
-      const imageUrl = cleanSafeImageUrl(rawItem.imageUrl);
-      if (!imageUrl) continue;
-
-      const priceNum = parseBRL(rawItem.priceCurrent || rawItem.price);
-      if (!priceNum || priceNum <= 0) continue;
-
-      const oldPriceNum = parseBRL(rawItem.priceOriginal || rawItem.oldPrice);
-      const rawDiscount = parseInt(String(rawItem.discount || '').replace(/[^0-9]/g, ''), 10) || 0;
-      const discountPercent =
-        rawDiscount > 0 && rawDiscount <= 85
-          ? rawDiscount
-          : oldPriceNum > priceNum
-            ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100)
-            : 0;
-
-      const normKey = String(rawItem.title).toLowerCase().slice(0, 48);
-      if (seenTitle.has(normKey)) continue;
-
-      const rawLink =
-        rawItem.deeplinkTracking ||
-        (rawItem.deeplink
-          ? `https://www.awin1.com/cread.php?awinmid=${m.mid}&awinaffid=${cfg.awin}&clickref=precosmart_web&ued=${encodeURIComponent(rawItem.deeplink)}`
-          : '');
-      const affiliateUrl = decorateAffiliateUrl(rawLink, env);
-      const check = validateAffiliateUrl(affiliateUrl, env);
-      if (!check.ok) continue;
-
-      seenTitle.add(normKey);
-      validForMerchant.push({
-        id: `awin_${m.brandKey}_${rawItem.id || validForMerchant.length}`,
-        productId: String(rawItem.id || ''),
-        store: m.name,
-        storeKey: m.brandKey,
-        network: 'awin',
-        category: String(rawItem.categories || 'Ofertas').split('>')[0].trim() || 'Ofertas',
-        title: String(rawItem.title).trim(),
-        price: formatBRL(priceNum),
-        priceNum,
-        oldPrice: oldPriceNum > priceNum ? formatBRL(oldPriceNum) : null,
-        oldPriceNum: oldPriceNum > priceNum ? oldPriceNum : 0,
-        discountPercent,
-        isLowDesire: priceNum < 15 && discountPercent < 25,
-        imageUrl,
-        affiliateUrl,
-      });
+    const validForMerchant = buildMerchantCandidates(m, arr, cfg, env, {
+      checkHealthCache: true,
+      nowMs,
+      imageAudit,
+    });
+    if (validForMerchant.length > 0) {
+      allAwinBuckets.push(validForMerchant);
+      if (validForMerchant.length > maxBucketLen) maxBucketLen = validForMerchant.length;
+      awinCandidatesByMerchant.push(validForMerchant.slice(0, MAX_AWIN_PER_MERCHANT));
     }
-
-    validForMerchant.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
-    awinCandidatesByMerchant.push(validForMerchant.slice(0, MAX_AWIN_PER_MERCHANT));
   }
 
-  // Intercala entre lojas para manter variedade nas primeiras páginas
+  // Intercala todos os itens únicos AWIN por loja para variedade real na paginação do catálogo completo
+  const allAwinItems = [];
+  for (let round = 0; round < maxBucketLen; round++) {
+    for (const bucket of allAwinBuckets) {
+      const item = bucket[round];
+      if (!item) continue;
+      const { isAwinFeed: _isAwinFeed, ...publicItem } = item;
+      allAwinItems.push(publicItem);
+    }
+  }
+
+  // Amostra curada (120 itens) para manter /api/vitrine rápido e leve no carregamento inicial
   const awinItems = [];
   for (let round = 0; round < MAX_AWIN_PER_MERCHANT && awinItems.length < MAX_AWIN_CURATED; round++) {
     for (const bucket of awinCandidatesByMerchant) {
@@ -275,10 +675,110 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
       const check = validateAffiliateUrl(item.affiliateUrl, env);
       registerAudit(audit, check.network, check.ok);
       if (check.ok) {
-        awinItems.push(item);
+        if (getCachedImageHealth(item.imageUrl, nowMs)?.ok === true) {
+          imageAudit.verifiedImagesCount += 1;
+        }
+        const { isAwinFeed: _isAwinFeed, ...publicItem } = item;
+        awinItems.push(publicItem);
       }
     }
   }
+
+  // 4B. Ofertas extras curadas de Amazon Brasil e Mercado Livre presentes em awinDealsData.json
+  const extraCuratedSources = [
+    { key: 'amazonDeals', store: 'Amazon Brasil', storeKey: 'amazon', network: 'amazon' },
+    { key: 'mlDeals', store: 'Mercado Livre', storeKey: 'mercadolivre', network: 'mercadolivre' },
+  ];
+  const extraMarketplaceItems = [];
+  for (const src of extraCuratedSources) {
+    const arr = Array.isArray(awinRaw[src.key]) ? awinRaw[src.key] : [];
+    const seenTitle = new Set();
+    for (const rawItem of arr) {
+      if (!rawItem || !rawItem.title) continue;
+      const imageUrl = cleanSafeImageUrl(rawItem.imageUrl);
+      if (!imageUrl) continue;
+      const health = getCachedImageHealth(imageUrl, nowMs);
+      if (health && health.ok === false) continue;
+
+      const priceNum = parseBRL(rawItem.priceCurrent || rawItem.price);
+      if (!priceNum || priceNum <= 0) continue;
+      const oldPriceNum = parseBRL(rawItem.priceOriginal || rawItem.oldPrice);
+      const rawDiscount = parseInt(String(rawItem.discount || '').replace(/[^0-9]/g, ''), 10) || 0;
+      const discountPercent =
+        rawDiscount > 0 && rawDiscount <= 85
+          ? rawDiscount
+          : oldPriceNum > priceNum
+            ? Math.round(((oldPriceNum - priceNum) / oldPriceNum) * 100)
+            : 0;
+
+      const affiliateUrl = decorateAffiliateUrl(rawItem.deeplinkTracking || rawItem.deeplink, env);
+      const check = validateAffiliateUrl(affiliateUrl, env);
+      if (!check.ok) continue;
+
+      const tk = String(rawItem.title).toLowerCase().slice(0, 48);
+      if (seenTitle.has(tk)) continue;
+      seenTitle.add(tk);
+
+      extraMarketplaceItems.push({
+        id: `mkt_${src.storeKey}_${rawItem.id || extraMarketplaceItems.length}`,
+        productId: String(rawItem.id || ''),
+        store: src.store,
+        storeKey: src.storeKey,
+        network: check.network,
+        category: String(rawItem.categories || rawItem.category || 'Eletrônicos').split(',')[0].trim() || 'Eletrônicos',
+        title: String(rawItem.title).trim(),
+        price: formatBRL(priceNum),
+        priceNum,
+        oldPrice: oldPriceNum > priceNum ? formatBRL(oldPriceNum) : null,
+        oldPriceNum: oldPriceNum > priceNum ? oldPriceNum : 0,
+        discountPercent,
+        isLowDesire: false,
+        imageUrl,
+        affiliateUrl,
+      });
+    }
+  }
+
+  // 4C. Ofertas ao vivo coletadas pelos 30 Agentes Dedicados de Marca (validadas 100%)
+  const liveValidItems = [];
+  for (const li of liveSnap.items) {
+    if (!li || !li.title || !li.imageUrl || !li.affiliateUrl) continue;
+    const affiliateUrl = decorateAffiliateUrl(li.affiliateUrl, env);
+    const check = validateAffiliateUrl(affiliateUrl, env);
+    registerAudit(audit, check.network, check.ok);
+    if (!check.ok) continue;
+    const imageUrl = cleanSafeImageUrl(li.imageUrl);
+    if (!imageUrl) continue;
+    liveValidItems.push({
+      ...li,
+      imageUrl,
+      affiliateUrl,
+      isLive: true,
+    });
+  }
+
+  // Catálogo completo em RAM (Ofertas ao vivo primeiro + Amazon/ML + Terabyte com foto + todos os produtos únicos válidos AWIN)
+  const fullCatalog = [];
+  const seenCatalogUrl = new Set();
+  for (const it of [...liveValidItems, ...extraMarketplaceItems, ...terabyteItems, ...allAwinItems]) {
+    if (seenCatalogUrl.has(it.affiliateUrl)) continue;
+    seenCatalogUrl.add(it.affiliateUrl);
+    fullCatalog.push(it);
+  }
+  const fullStoreMap = new Map();
+  const fullCatMap = new Map();
+  for (const it of fullCatalog) {
+    fullStoreMap.set(it.store, (fullStoreMap.get(it.store) || 0) + 1);
+    fullCatMap.set(it.category, (fullCatMap.get(it.category) || 0) + 1);
+  }
+  const fullStoreCounts = Array.from(fullStoreMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => ({ name, count }));
+  const fullCategoryCounts = Array.from(fullCatMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => ({ name, count }));
+
+  const brandAgentsSummary = getBrandAgentsStatus({ storeCountsMap: fullStoreMap, env });
 
   // 5. Cupons ativos com código real (AWIN — ISO 8601 e DD/MM/YYYY)
   const voucherItems = [];
@@ -390,17 +890,161 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
       categories: shopeeCategories,
     },
     linkAudit: audit,
+    imageAudit,
+    liveDeals: {
+      totalProducts: liveValidItems.length,
+      lastSweepAt: liveSnap.lastSweepAt,
+      items: liveValidItems.slice(0, 24),
+    },
+    freshness: {
+      liveSyncedAt: liveSnap.lastSweepAt,
+      botDataUpdatedAt: latestBotUpdateIso,
+      autoRefreshIntervalSec: brandAgentsSummary.intervalSec,
+      liveDealsCount: liveValidItems.length,
+    },
+    catalogMeta: {
+      totalProducts: fullCatalog.length,
+      totalTerabyte: terabyteItems.length,
+      totalAwin: allAwinItems.length,
+      totalLive: liveValidItems.length,
+      stores: fullStoreCounts,
+      categories: fullCategoryCounts.slice(0, 18),
+    },
   };
 
-  if (forceReload || !cachedPayload || nowMs - cachedAt >= CACHE_TTL_MS) {
+  if (
+    forceReload ||
+    !cachedPayload ||
+    cachedFingerprint !== currentFingerprint ||
+    nowMs - cachedAt >= CACHE_TTL_MS
+  ) {
     cachedPayload = payload;
     cachedAt = nowMs;
+    cachedFingerprint = currentFingerprint;
+    cachedFullCatalog = fullCatalog;
+    cachedStoreCounts = fullStoreCounts;
+    cachedCategoryCounts = fullCategoryCounts;
   }
 
   return payload;
 }
 
+/**
+ * Consulta paginada ultra-rápida sobre TODOS os produtos válidos do catálogo
+ * (Terabyte com foto + todos os produtos únicos de todas as lojas AWIN aprovadas).
+ */
+export function queryVitrineProducts({
+  store = 'Todas',
+  category = 'Todas',
+  q = '',
+  sort = 'featured',
+  offset = 0,
+  limit = 24,
+  env = process.env,
+  now = new Date(),
+} = {}) {
+  const nowMs = now.getTime();
+  const { fingerprint: botFp } = getBotFilesFingerprint();
+  const liveSnap = getAllBrandAgentLiveDeals(env);
+  const currentFingerprint = `${botFp}|live:${liveSnap.lastSweepMs}:${liveSnap.items.length}`;
+
+  if (!cachedFullCatalog || cachedFingerprint !== currentFingerprint || nowMs - cachedAt >= CACHE_TTL_MS) {
+    buildVitrinePayload({ env, now });
+  }
+
+  const all = cachedFullCatalog || [];
+  const storeNorm = String(store || 'Todas').trim();
+  const catNorm = String(category || 'Todas').trim();
+  const queryNorm = String(q || '').trim().toLowerCase();
+
+  const qFiltered = queryNorm
+    ? all.filter((it) => `${it.title} ${it.category} ${it.store}`.toLowerCase().includes(queryNorm))
+    : all;
+
+  const storeMap = new Map();
+  for (const it of qFiltered) {
+    storeMap.set(it.store, (storeMap.get(it.store) || 0) + 1);
+  }
+  const storeCounts = queryNorm
+    ? Array.from(storeMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, count]) => ({ name, count }))
+    : cachedStoreCounts;
+
+  const storeFiltered =
+    storeNorm && storeNorm !== 'Todas'
+      ? qFiltered.filter((it) => it.store === storeNorm)
+      : qFiltered;
+
+  const catMap = new Map();
+  for (const it of storeFiltered) {
+    catMap.set(it.category, (catMap.get(it.category) || 0) + 1);
+  }
+  const sortedCats = Array.from(catMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => ({ name, count }));
+  const categoryCounts = sortedCats.slice(0, 18);
+  if (catNorm !== 'Todas' && !categoryCounts.some((c) => c.name === catNorm)) {
+    const found = sortedCats.find((c) => c.name === catNorm);
+    if (found) categoryCounts.push(found);
+  }
+
+  const finalList =
+    catNorm && catNorm !== 'Todas'
+      ? storeFiltered.filter((it) => it.category === catNorm)
+      : storeFiltered;
+
+  const sorted = [...finalList];
+  if (sort === 'recent') {
+    sorted.sort((a, b) => {
+      const liveDiff = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
+      if (liveDiff !== 0) return liveDiff;
+      const ta = a.publishedAt ? Date.parse(a.publishedAt) || 0 : 0;
+      const tb = b.publishedAt ? Date.parse(b.publishedAt) || 0 : 0;
+      if (ta !== tb) return tb - ta;
+      return (b.discountPercent || 0) - (a.discountPercent || 0);
+    });
+  } else if (sort === 'discount') {
+    sorted.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
+  } else if (sort === 'price_asc') {
+    sorted.sort((a, b) => (a.priceNum || 999999) - (b.priceNum || 999999));
+  } else if (sort === 'price_desc') {
+    sorted.sort((a, b) => (b.priceNum || 0) - (a.priceNum || 0));
+  } else {
+    sorted.sort((a, b) => {
+      if (Boolean(a.isLowDesire) !== Boolean(b.isLowDesire)) {
+        return a.isLowDesire ? 1 : -1;
+      }
+      const liveDiff = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
+      if (liveDiff !== 0) return liveDiff;
+      const okA = getCachedImageHealth(a.imageUrl, nowMs)?.ok === true ? 1 : 0;
+      const okB = getCachedImageHealth(b.imageUrl, nowMs)?.ok === true ? 1 : 0;
+      if (okA !== okB) return okB - okA;
+      return 0;
+    });
+  }
+
+  const safeOffset = Math.max(0, parseInt(offset, 10) || 0);
+  const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 24));
+  const items = sorted.slice(safeOffset, safeOffset + safeLimit);
+
+  return {
+    total: sorted.length,
+    catalogTotal: all.length,
+    offset: safeOffset,
+    limit: safeLimit,
+    hasMore: safeOffset + items.length < sorted.length,
+    items,
+    storeCounts,
+    categoryCounts,
+  };
+}
+
 export function clearVitrineCache() {
   cachedPayload = null;
   cachedAt = 0;
+  cachedFingerprint = '';
+  cachedFullCatalog = null;
+  cachedStoreCounts = [];
+  cachedCategoryCounts = [];
 }

@@ -1,12 +1,23 @@
 import React, { useState } from 'react';
-import { Search, MessageCircle, X } from 'lucide-react';
+import { Search, MessageCircle, X, Snowflake } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
+
+const NATAL_FLAKES = [
+  { left: '54%', size: 4, delay: '0s', dur: '11s' },
+  { left: '63%', size: 3, delay: '2.5s', dur: '13s' },
+  { left: '72%', size: 5, delay: '1.2s', dur: '10s' },
+  { left: '80%', size: 3, delay: '4.1s', dur: '14s' },
+  { left: '87%', size: 4, delay: '0.6s', dur: '12s' },
+  { left: '93%', size: 3, delay: '3.2s', dur: '11.5s' },
+  { left: '45%', size: 2.5, delay: '5.5s', dur: '15s' },
+  { left: '76%', size: 2.5, delay: '6.2s', dur: '12.5s' },
+];
 
 /**
  * Banner principal clean e minimalista (estilo loja moderna):
- * - Usa o banner widescreen gerado em `/images/hero-banner.jpg` como fundo sutil
+ * - Usa o banner widescreen editado no Photoshop 2025 em `/images/hero-banner-natal.jpg`
  * - Título direto, subtítulo curto, busca única e botão principal Grupo VIP
- * - Zero caixas de contadores ou badges competindo por atenção
+ * - Quando theme === 'natal', adiciona apenas um leve charme de neve e brilho dourado/bordô
  */
 export default function VitrineHero({
   vipInviteUrl,
@@ -14,38 +25,69 @@ export default function VitrineHero({
   onSearchChange,
   totalOffers = 0,
 }) {
-  const { hero, logoUrl, heroBannerUrl, defaultVipInviteUrl } = SITE_CONFIG;
+  const { hero, logoUrl, heroBannerUrl, defaultVipInviteUrl, theme } = SITE_CONFIG;
   const [bannerError, setBannerError] = useState(false);
+  const isNatal = theme === 'natal';
 
   return (
     <section
       aria-label="Banner Principal PreçoSmart"
-      className="relative overflow-hidden rounded-3xl bg-[#090D1A] text-white"
+      className={`relative overflow-hidden rounded-3xl bg-[#090D1A] text-white ${
+        isNatal ? 'ring-1 ring-amber-400/20 shadow-xl shadow-red-950/15' : ''
+      }`}
     >
-      {/* Imagem de fundo widescreen gerada sob medida */}
+      {/* Imagem de fundo widescreen editada no Adobe Photoshop 2025 */}
       {!bannerError && (
         <img
           src={heroBannerUrl}
           alt=""
           aria-hidden="true"
           onError={() => setBannerError(true)}
-          className="absolute inset-0 w-full h-full object-cover object-right opacity-85"
+          className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
         />
       )}
 
       {/* Gradiente suave à esquerda garantindo leitura impecável */}
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-r from-[#090D1A] via-[#090D1A]/85 to-[#090D1A]/25"
+        className={`absolute inset-0 ${
+          isNatal
+            ? 'bg-gradient-to-r from-[#0B0914] via-[#120A18]/85 to-transparent'
+            : 'bg-gradient-to-r from-[#090D1A] via-[#090D1A]/85 to-[#090D1A]/25'
+        }`}
       />
 
+      {/* Neve sutil e esparsa apenas no banner de Natal */}
+      {isNatal && (
+        <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
+          {NATAL_FLAKES.map((f, idx) => (
+            <span
+              key={idx}
+              className="natal-flake"
+              style={{
+                left: f.left,
+                width: `${f.size}px`,
+                height: `${f.size}px`,
+                animationDelay: f.delay,
+                animationDuration: f.dur,
+              }}
+            />
+          ))}
+        </div>
+      )}
+
       <div className="relative z-10 px-6 py-10 sm:px-10 sm:py-14 lg:py-16 max-w-2xl">
-        <div className="flex items-center gap-2.5 text-xs font-semibold tracking-wider uppercase text-orange-300">
+        <div
+          className={`flex items-center gap-2.5 text-xs font-semibold tracking-wider uppercase ${
+            isNatal ? 'text-amber-300' : 'text-orange-300'
+          }`}
+        >
           <img
             src={logoUrl}
             alt=""
-            className="w-5 h-5 rounded-full object-cover ring-1 ring-white/25"
+            className="w-5 h-5 rounded-full object-cover ring-1 ring-amber-300/40"
           />
+          {isNatal && <Snowflake className="w-3.5 h-3.5 text-amber-200/90" />}
           <span>{hero.eyebrow}</span>
         </div>
 
@@ -95,7 +137,7 @@ export default function VitrineHero({
 
         {totalOffers > 0 && (
           <p className="mt-4 text-xs text-slate-400">
-            {totalOffers} ofertas verificadas • Links oficiais de afiliado
+            {Number(totalOffers).toLocaleString('pt-BR')} ofertas verificadas • Links oficiais de afiliado
           </p>
         )}
       </div>

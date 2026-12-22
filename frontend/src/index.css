@@ -44,3 +44,33 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Neve sutil exclusiva do banner de Natal (zero poluição nos cards) */
+@keyframes natalSnowFall {
+  0% {
+    transform: translateY(-16px) translateX(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.7;
+  }
+  85% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(390px) translateX(18px);
+    opacity: 0;
+  }
+}
+
+.natal-flake {
+  position: absolute;
+  top: -10px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 6px rgba(255, 240, 200, 0.55);
+  pointer-events: none;
+  animation-name: natalSnowFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}

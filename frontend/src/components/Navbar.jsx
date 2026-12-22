@@ -4,6 +4,7 @@ import {
   PlusCircle,
   Sparkles,
   ArrowLeft,
+  Snowflake,
 } from 'lucide-react';
 import { SITE_CONFIG } from '../config/siteConfig';
 
@@ -20,9 +21,23 @@ export default function Navbar({
   vipInviteUrl,
 }) {
   const isVitrine = activeTab === 'vitrine';
+  const isNatal = SITE_CONFIG.theme === 'natal';
 
   return (
-    <header className="sticky top-0 z-30 bg-[#090D1A]/95 backdrop-blur-md text-white border-b border-white/10">
+    <header
+      className={`sticky top-0 z-30 backdrop-blur-md text-white border-b ${
+        isNatal
+          ? 'bg-[#090D1A]/95 border-amber-400/20'
+          : 'bg-[#090D1A]/95 border-white/10'
+      }`}
+    >
+      {isNatal && isVitrine && SITE_CONFIG.holidayBanner?.enabled && (
+        <div className="bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#065F46] text-amber-50 text-[11px] sm:text-xs font-semibold py-1.5 px-4 text-center flex items-center justify-center gap-2 border-b border-amber-300/20">
+          <Snowflake className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+          <span className="truncate">{SITE_CONFIG.holidayBanner.text}</span>
+          <Snowflake className="w-3.5 h-3.5 text-amber-200 shrink-0 hidden sm:inline" />
+        </div>
+      )}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 gap-4">
           {/* Foto de perfil oficial + nome da marca */}
@@ -34,7 +49,11 @@ export default function Navbar({
             <img
               src={SITE_CONFIG.logoUrl}
               alt={SITE_CONFIG.brandName}
-              className="w-9 h-9 rounded-full object-cover ring-1 ring-white/20 group-hover:ring-[#FF7A00] transition-all"
+              className={`w-9 h-9 rounded-full object-cover ring-1 transition-all ${
+                isNatal
+                  ? 'ring-amber-300/60 group-hover:ring-red-400'
+                  : 'ring-white/20 group-hover:ring-[#FF7A00]'
+              }`}
             />
             <span className="text-base font-extrabold tracking-tight text-white">
               Preço<span className="text-[#FF7A00]">Smart</span>

@@ -94,6 +94,9 @@ function buildMorningMessage() {
     return `${medals[i]} ${p.emoji} *${sanitizeForWhatsApp(p.title.split(' ').slice(0, 6).join(' ') + '...')}*\n   💰 ${brl(final)} na ${p.cheapest.store}${coupon ? ` com \`${coupon.code}\`` : ''} (${pct(p.discPct)} OFF)\n   🔗 ${url}`;
   }).join('\n\n');
 
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+  const siteLine = siteUrl ? `\n🌐 *Veja todas as ofertas no site:* ${siteUrl}` : '';
+
   return `☀️ *BOM DIA! TOP 3 ACHADOS QUE ESTÃO BOMBANDO HOJE* 🔥
 📅 _${dateStr.charAt(0).toUpperCase() + dateStr.slice(1)}_
 
@@ -101,13 +104,15 @@ ${items}
 
 ━━━━━━━━━━━━━━━━━━━━━━
 👇 *Toque nos links acima antes que os estoques acabem!*
-📲 Compartilhe o grupo com quem ama pagar barato!`;
+📲 Compartilhe o grupo com quem ama pagar barato!${siteLine}`;
 }
 
 /** ── Boas-vindas (foco total em benefício, economia e convite compartilhável) ── */
 function buildWelcomeMessage() {
   const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
   const inviteUrl = `https://chat.whatsapp.com/${inviteCode}`;
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+  const siteBlock = siteUrl ? `\n\n🌐 *Vitrine Oficial com +11.000 ofertas verificadas:*\n🔗 ${siteUrl}` : '';
   return `👋 *BEM-VINDO AO GRUPO VIP PREÇOSMART!* 🔥
 
 Aqui você para de pagar caro e recebe em primeira mão:
@@ -119,19 +124,21 @@ Aqui você para de pagar caro e recebe em primeira mão:
 💡 *Dica de ouro:* Fixe o grupo no topo e ative as notificações para pegar as ofertas antes de acabarem!
 
 📲 *Convide quem também odeia pagar caro:*
-🔗 ${inviteUrl}`;
+🔗 ${inviteUrl}${siteBlock}`;
 }
 
 /** ── Convite orgânico FOMO (para engajar e gerar indicações no grupo) ──────── */
 function buildGroupInviteMessage() {
   const inviteCode = process.env.WA_GROUP_INVITE_CODE || 'Lo3ONNfAXVh5cEe2Pg6gM7';
   const inviteUrl = `https://chat.whatsapp.com/${inviteCode}`;
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+  const siteBlock = siteUrl ? `\n\n🌐 *Acesse também nossa Vitrine Web:* ${siteUrl}` : '';
   return `🎁 *CONHECE ALGUÉM QUE ODEIA PAGAR CARO?* 🔥
 
 Aqui no *Grupo VIP PreçoSmart* a entrada é *100% GRATUITA* e todo dia saem achados de até *70% OFF* na Shopee, Mercado Livre e Amazon antes do estoque acabar!
 
 👇 *Encaminhe esse link pra 1 amigo ou familiar economizar hoje também:*
-🔗 ${inviteUrl}
+🔗 ${inviteUrl}${siteBlock}
 
 💚 _Quanto mais gente no grupo, mais ofertas exclusivas e cupons a gente consegue liberar!_`;
 }

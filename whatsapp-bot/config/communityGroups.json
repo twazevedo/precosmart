@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "enabled": true,
+  "mainVipJid": "120363428098199018@g.us",
+  "communityHubJids": [
+    "120363432904424023@g.us",
+    "120363415391696111@g.us"
+  ],
+  "duplicateExcludedJids": [
+    "120363432901536310@g.us"
+  ],
+  "limits": {
+    "globalMaxMessagesPerHour": 24,
+    "mainVipMaxPerHour": 12,
+    "mainVipMinDelaySeconds": 110,
+    "defaultCategoryMaxPerHour": 6,
+    "defaultCategoryMinDelaySeconds": 240,
+    "interGroupDelayMs": 4500,
+    "maxPendingPerCategory": 4
+  },
+  "categoryAgents": [
+    {
+      "id": "moda_calcados",
+      "agentCode": "agente-moda-calcados",
+      "name": "Moda & Calçados",
+      "jid": "120363433419619741@g.us",
+      "envJidKey": "WA_CATEGORY_MODA_JID",
+      "enabled": true,
+      "maxPerHour": 6,
+      "minDelaySeconds": 240,
+      "catalogTurn": "awin",
+      "priorityBrands": ["nike", "puma", "mizuno", "olympikus", "underarmour", "lacoste", "cea", "havaianas", "hope", "clovis", "decathlon", "lauri", "fossil"]
+    },
+    {
+      "id": "hardware_gamer",
+      "agentCode": "agente-hardware-gamer",
+      "name": "Hardware & PC Gamer",
+      "jid": "120363433396352194@g.us",
+      "envJidKey": "WA_CATEGORY_HARDWARE_JID",
+      "enabled": true,
+      "maxPerHour": 6,
+      "minDelaySeconds": 240,
+      "catalogTurn": "terabyte",
+      "priorityBrands": ["terabyte", "kabum", "amazon", "ml"]
+    },
+    {
+      "id": "casa_eletro",
+      "agentCode": "agente-casa-eletro",
+      "name": "Casa & Eletrodomésticos",
+      "jid": "120363414923868957@g.us",
+      "envJidKey": "WA_CATEGORY_CASA_JID",
+      "enabled": true,
+      "maxPerHour": 6,
+      "minDelaySeconds": 240,
+      "catalogTurn": "magalu",
+      "priorityBrands": ["stanley", "ninja", "lg", "magalu", "giuliana", "lego"]
+    },
+    {
+      "id": "beleza_cuidados",
+      "agentCode": "agente-beleza-cuidados",
+      "name": "Beleza & Cuidados",
+      "jid": "120363432501985631@g.us",
+      "envJidKey": "WA_CATEGORY_BELEZA_JID",
+      "enabled": true,
+      "maxPerHour": 6,
+      "minDelaySeconds": 240,
+      "catalogTurn": "awin",
+      "priorityBrands": ["boticario", "eudora", "qdb", "ouiparis", "venancio"]
+    },
+    {
+      "id": "shopee_cupons",
+      "agentCode": "agente-shopee-cupons",
+      "name": "Achados Shopee & Cupons",
+      "jid": "120363416148418906@g.us",
+      "envJidKey": "WA_CATEGORY_SHOPEE_JID",
+      "enabled": true,
+      "maxPerHour": 6,
+      "minDelaySeconds": 240,
+      "catalogTurn": "shopee",
+      "priorityBrands": ["shopee", "aliexpress"]
+    }
+  ]
+}

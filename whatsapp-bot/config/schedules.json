@@ -6,17 +6,17 @@
     "end": "07:30"
   },
   "antiFlood": {
-    "minDelaySeconds": 110,
-    "maxDelaySeconds": 195,
-    "maxMessagesPerHour": 14,
+    "minDelaySeconds": 75,
+    "maxDelaySeconds": 140,
+    "maxMessagesPerHour": 24,
     "maxBatchCount": 10,
-    "maxQueueDay": 30,
-    "maxQueueNight": 10,
+    "maxQueueDay": 24,
+    "maxQueueNight": 8,
     "maxRetries": 3
   },
   "intervals": {
     "rotationMinutes": 3,
-    "pechinchouMinutes": 4,
+    "pechinchouMinutes": 7,
     "awinApiSyncHours": 6
   },
   "rotation": {

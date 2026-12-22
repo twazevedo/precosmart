@@ -46,6 +46,17 @@ function verifyAffiliateUrl(rawUrl, env = process.env) {
   const host = parsed.hostname.toLowerCase();
   const fullLow = clean.toLowerCase();
 
+  // Próprio site oficial da Vitrine PreçoSmart sempre permitido
+  const ownSite = String(env.PUBLIC_SITE_URL || env.SITE_URL || env.VITRINE_URL || '').trim();
+  if (ownSite) {
+    try {
+      const ownHost = new URL(ownSite).hostname.toLowerCase();
+      if (host === ownHost || host.endsWith(`.${ownHost}`)) {
+        return { ok: true };
+      }
+    } catch (_) {}
+  }
+
   // Encurtadores oficiais ou já encurtados pelo próprio bot passam sem falso positivo
   if (
     host === 'is.gd' ||

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { RefreshCw, AlertCircle } from 'lucide-react';
 import { SITE_CONFIG } from '../config/siteConfig';
 import VitrineHero from './vitrine/VitrineHero';
@@ -8,33 +8,61 @@ import ShopeeDepartmentsSection from './vitrine/ShopeeDepartmentsSection';
 import MultiStoreCatalogSection from './vitrine/MultiStoreCatalogSection';
 import ComplianceFooter from './vitrine/ComplianceFooter';
 
+const AUTO_POLL_MS = 3 * 60 * 1000; // Atualiza as ofertas silenciosamente a cada 3 minutos
+
 /**
- * Vitrine Web Clean do PreçoSmart — ordem pensada como loja real:
- * Banner -> Lojas Parceiras -> Ofertas Selecionadas -> Cupons -> Categorias Shopee -> Transparência
+ * Vitrine Web Clean do PreçoSmart — ordem pensada como loja real com auto-atualização silenciosa:
+ * Banner -> Lojas Parceiras -> Ofertas Selecionadas -> Cupons -> Shopee -> Transparência
  */
 export default function PublicVitrine({ onShowToast }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const lastFetchedRef = useRef(0);
 
-  const loadVitrine = useCallback(async () => {
+  const loadVitrine = useCallback(async ({ silent = false } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const res = await fetch('/api/vitrine');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       setData(json);
+      lastFetchedRef.current = Date.now();
     } catch {
-      setError('Não foi possível carregar as ofertas agora. Verifique se o servidor está ativo.');
+      if (!silent) {
+        setError('Não foi possível carregar as ofertas agora. Verifique se o servidor está ativo.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadVitrine();
+
+    // Auto-atualização silenciosa em segundo plano (3 min) + ao voltar para a aba do site
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadVitrine({ silent: true });
+        setRefreshKey((k) => k + 1);
+      }
+    }, AUTO_POLL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedRef.current > 60 * 1000) {
+        loadVitrine({ silent: true });
+        setRefreshKey((k) => k + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [loadVitrine]);
 
   if (loading && !data) {
@@ -71,13 +99,16 @@ export default function PublicVitrine({ onShowToast }) {
   const partnerStores = data?.partnerStores || [];
   const shopeeCategories = data?.shopeeCategories?.categories || [];
 
+  const totalCatalogCount =
+    data?.catalogMeta?.totalProducts ?? terabyteItems.length + awinItems.length;
+
   return (
     <div className="space-y-12 sm:space-y-14">
       <VitrineHero
         vipInviteUrl={data?.vipInviteUrl}
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
-        totalOffers={terabyteItems.length + awinItems.length}
+        totalOffers={totalCatalogCount}
       />
 
       {SITE_CONFIG.sections.partnerStores && (
@@ -88,7 +119,10 @@ export default function PublicVitrine({ onShowToast }) {
         <MultiStoreCatalogSection
           terabyteItems={terabyteItems}
           awinItems={awinItems}
+          catalogMeta={data?.catalogMeta}
           searchTerm={searchTerm}
+          refreshKey={refreshKey}
+          lastUpdatedAt={data?.freshness?.liveSyncedAt || data?.updatedAt}
         />
       )}
 

@@ -1,15 +1,15 @@
-import React, { useState, useMemo } from 'react';
-import { Cpu, ImageOff, ArrowUpRight } from 'lucide-react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
 
 /**
  * Card de produto estilo loja moderna (clean):
  * - Foto limpa em proporção 1:1 fixa (zero esticamento entre lojas 3:4 e 1:1)
  * - Apenas um badge discreto de desconto no canto superior direito quando >= 10%
- * - Tipografia leve, preço em destaque e botão único minimalista
+ * - Se a imagem falhar em tempo de execução, avisa o catálogo para ocultar o card sem buracos
  */
-function ProductCard({ item }) {
-  const [imgFailed, setImgFailed] = useState(false);
+function ProductCard({ item, onImageError }) {
+  if (!item?.imageUrl) return null;
 
   return (
     <article className="group flex flex-col bg-white rounded-2xl border border-slate-200/80 overflow-hidden hover:shadow-lg hover:border-slate-300 transition-all duration-200">
@@ -21,32 +21,31 @@ function ProductCard({ item }) {
         className="relative block w-full pt-[100%] bg-white overflow-hidden"
         aria-label={`Ver oferta: ${item.title}`}
       >
+        {item.isLive && (
+          <span className="absolute top-3 left-3 z-10 inline-flex items-center gap-1 rounded-full bg-emerald-600 text-white px-2.5 py-0.5 text-[10px] font-bold tracking-wide uppercase">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-pulse" />
+            Ao vivo
+          </span>
+        )}
         {item.discountPercent >= 10 && (
-          <span className="absolute top-3 right-3 z-10 rounded-full bg-[#090D1A] text-white px-2.5 py-0.5 text-[11px] font-bold">
+          <span
+            className={`absolute top-3 right-3 z-10 rounded-full text-white px-2.5 py-0.5 text-[11px] font-bold ${
+              SITE_CONFIG.theme === 'natal' ? 'bg-[#991B1B]' : 'bg-[#090D1A]'
+            }`}
+          >
             -{item.discountPercent}%
           </span>
         )}
 
         <div className="absolute inset-0 flex items-center justify-center p-5">
-          {item.imageUrl && !imgFailed ? (
-            <img
-              src={item.imageUrl}
-              alt={item.title}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-300"
-            />
-          ) : (
-            <div className="flex flex-col items-center justify-center text-slate-300 gap-1.5">
-              {item.storeKey === 'terabyte' ? (
-                <Cpu className="w-10 h-10" />
-              ) : (
-                <ImageOff className="w-9 h-9" />
-              )}
-              <span className="text-[11px] text-slate-400">Ver foto na loja</span>
-            </div>
-          )}
+          <img
+            src={item.imageUrl}
+            alt={item.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => onImageError?.(item.id)}
+            className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-300"
+          />
         </div>
       </a>
 
@@ -58,6 +57,11 @@ function ProductCard({ item }) {
           <h3 className="mt-1 text-sm font-semibold text-slate-800 line-clamp-2 leading-snug min-h-[2.5rem]">
             {item.title}
           </h3>
+          {item.couponCode && (
+            <span className="mt-1.5 inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800 font-mono">
+              Cupom: {item.couponCode}
+            </span>
+          )}
         </div>
 
         <div className="mt-3 pt-2">
@@ -77,7 +81,11 @@ function ProductCard({ item }) {
             target="_blank"
             rel="noopener noreferrer sponsored"
             data-affiliate-network={item.network}
-            className="mt-3 w-full inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 hover:bg-[#FF7A00] text-white py-2.5 px-3 text-xs font-bold transition-colors"
+            className={`mt-3 w-full inline-flex items-center justify-center gap-1 rounded-xl text-white py-2.5 px-3 text-xs font-bold transition-colors ${
+              SITE_CONFIG.theme === 'natal'
+                ? 'bg-[#0F172A] hover:bg-[#991B1B]'
+                : 'bg-slate-900 hover:bg-[#FF7A00]'
+            }`}
           >
             <span>Ver oferta</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -89,82 +97,149 @@ function ProductCard({ item }) {
 }
 
 /**
- * Catálogo unificado clean com filtros em barra única (loja, categoria e ordenação).
+ * Catálogo unificado clean paginado no backend (exibe 100% dos produtos válidos de todas as lojas
+ * sem carregar milhares de registros de uma vez no navegador).
  */
 export default function MultiStoreCatalogSection({
   terabyteItems = [],
   awinItems = [],
+  catalogMeta = null,
   searchTerm = '',
+  refreshKey = 0,
+  lastUpdatedAt = null,
 }) {
   const [storeFilter, setStoreFilter] = useState('Todas');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [sortBy, setSortBy] = useState('featured');
-  const [visibleLimit, setVisibleLimit] = useState(SITE_CONFIG.catalog.initialPageSize);
+  const [debouncedSearch, setDebouncedSearch] = useState(searchTerm);
+  const [serverItems, setServerItems] = useState(null);
+  const [serverTotal, setServerTotal] = useState(null);
+  const [serverHasMore, setServerHasMore] = useState(false);
+  const [serverStoreCounts, setServerStoreCounts] = useState(null);
+  const [serverCategoryCounts, setServerCategoryCounts] = useState(null);
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [failedImageIds, setFailedImageIds] = useState(() => new Set());
 
-  const allItems = useMemo(() => [...terabyteItems, ...awinItems], [terabyteItems, awinItems]);
+  const handleImageError = useCallback((id) => {
+    setFailedImageIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
 
-  const storeOptions = useMemo(() => {
-    const counts = new Map();
-    for (const it of allItems) {
-      counts.set(it.store, (counts.get(it.store) || 0) + 1);
-    }
-    return [
-      { name: 'Todas', count: allItems.length },
-      ...Array.from(counts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .map(([name, count]) => ({ name, count })),
-    ];
-  }, [allItems]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
-  const categoryOptions = useMemo(() => {
-    const base =
-      storeFilter === 'Todas'
-        ? allItems
-        : allItems.filter((it) => it.store === storeFilter);
-    const counts = new Map();
-    for (const it of base) {
-      counts.set(it.category, (counts.get(it.category) || 0) + 1);
-    }
-    return [
-      { name: 'Todas', count: base.length },
-      ...Array.from(counts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 12)
-        .map(([name, count]) => ({ name, count })),
-    ];
-  }, [allItems, storeFilter]);
-
-  const filteredItems = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    const list = allItems.filter((it) => {
-      if (storeFilter !== 'Todas' && it.store !== storeFilter) return false;
-      if (categoryFilter !== 'Todas' && it.category !== categoryFilter) return false;
-      if (q && !`${it.title} ${it.category} ${it.store}`.toLowerCase().includes(q)) return false;
-      return true;
+  // Busca inicial / ao trocar filtros no catálogo completo paginado (/api/vitrine/products)
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const params = new URLSearchParams({
+      store: storeFilter,
+      category: categoryFilter,
+      q: debouncedSearch,
+      sort: sortBy,
+      offset: '0',
+      limit: String(SITE_CONFIG.catalog.initialPageSize),
     });
 
-    const sorted = [...list];
-    if (sortBy === 'discount') {
-      sorted.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
-    } else if (sortBy === 'price_asc') {
-      sorted.sort((a, b) => (a.priceNum || 999999) - (b.priceNum || 999999));
-    } else if (sortBy === 'price_desc') {
-      sorted.sort((a, b) => (b.priceNum || 0) - (a.priceNum || 0));
-    } else {
-      sorted.sort((a, b) => {
-        if (Boolean(a.isLowDesire) !== Boolean(b.isLowDesire)) {
-          return a.isLowDesire ? 1 : -1;
+    const loadFirstPage = async () => {
+      setLoadingPage(true);
+      try {
+        const res = await fetch(`/api/vitrine/products?${params.toString()}`, {
+          signal: ctrl.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        setServerItems(Array.isArray(json.items) ? json.items : []);
+        setServerTotal(Number(json.total) || 0);
+        setServerHasMore(Boolean(json.hasMore));
+        setServerStoreCounts(Array.isArray(json.storeCounts) ? json.storeCounts : []);
+        setServerCategoryCounts(Array.isArray(json.categoryCounts) ? json.categoryCounts : []);
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          setServerItems(null);
         }
-        const imgA = a.imageUrl ? 1 : 0;
-        const imgB = b.imageUrl ? 1 : 0;
-        if (imgA !== imgB) return imgB - imgA;
-        return (b.discountPercent || 0) - (a.discountPercent || 0);
-      });
-    }
-    return sorted;
-  }, [allItems, storeFilter, categoryFilter, searchTerm, sortBy]);
+      } finally {
+        if (!ctrl.signal.aborted) setLoadingPage(false);
+      }
+    };
 
-  const resetPaging = () => setVisibleLimit(SITE_CONFIG.catalog.initialPageSize);
+    loadFirstPage();
+    return () => ctrl.abort();
+  }, [storeFilter, categoryFilter, debouncedSearch, sortBy, refreshKey]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore || !serverItems) return;
+    setLoadingMore(true);
+    try {
+      const params = new URLSearchParams({
+        store: storeFilter,
+        category: categoryFilter,
+        q: debouncedSearch,
+        sort: sortBy,
+        offset: String(serverItems.length),
+        limit: String(SITE_CONFIG.catalog.pageStep),
+      });
+      const res = await fetch(`/api/vitrine/products?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const extra = Array.isArray(json.items) ? json.items : [];
+      setServerItems((prev) => {
+        const seen = new Set((prev || []).map((p) => p.id));
+        const merged = [...(prev || [])];
+        for (const it of extra) {
+          if (!seen.has(it.id)) merged.push(it);
+        }
+        return merged;
+      });
+      setServerTotal(Number(json.total) || 0);
+      setServerHasMore(Boolean(json.hasMore));
+    } catch {
+      // mantém itens já carregados se houver falha momentânea
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, serverItems, storeFilter, categoryFilter, debouncedSearch, sortBy]);
+
+  const fallbackItems = useMemo(
+    () =>
+      [...terabyteItems, ...awinItems].filter(
+        (it) => Boolean(it?.imageUrl) && !failedImageIds.has(it.id)
+      ),
+    [terabyteItems, awinItems, failedImageIds]
+  );
+
+  const visibleItems = useMemo(() => {
+    const base = serverItems ?? fallbackItems.slice(0, SITE_CONFIG.catalog.initialPageSize);
+    return base.filter((it) => Boolean(it?.imageUrl) && !failedImageIds.has(it.id));
+  }, [serverItems, fallbackItems, failedImageIds]);
+
+  const totalCount =
+    serverTotal ?? catalogMeta?.totalProducts ?? fallbackItems.length;
+
+  const storeOptions = useMemo(() => {
+    const source = serverStoreCounts ?? catalogMeta?.stores ?? [];
+    const totalAll = source.reduce((s, r) => s + (r.count || 0), 0) || totalCount;
+    return [
+      { name: 'Todas', count: totalAll },
+      ...source,
+    ];
+  }, [serverStoreCounts, catalogMeta, totalCount]);
+
+  const categoryOptions = useMemo(() => {
+    const source = serverCategoryCounts ?? catalogMeta?.categories ?? [];
+    return [
+      { name: 'Todas', count: totalCount },
+      ...source.slice(0, 14),
+    ];
+  }, [serverCategoryCounts, catalogMeta, totalCount]);
+
+  const remainingCount = Math.max(0, totalCount - (serverItems?.length || visibleItems.length));
 
   return (
     <section id="ofertas" aria-label="Ofertas em destaque" className="space-y-5">
@@ -175,7 +250,10 @@ export default function MultiStoreCatalogSection({
             Ofertas selecionadas
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            {filteredItems.length} produtos disponíveis com link oficial
+            {totalCount.toLocaleString('pt-BR')} produtos disponíveis com link oficial
+            {lastUpdatedAt && !Number.isNaN(Date.parse(lastUpdatedAt))
+              ? ` • Atualizado às ${new Date(lastUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+              : ''}
           </p>
         </div>
 
@@ -186,13 +264,12 @@ export default function MultiStoreCatalogSection({
             onChange={(e) => {
               setStoreFilter(e.target.value);
               setCategoryFilter('Todas');
-              resetPaging();
             }}
             className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
           >
             {storeOptions.map((st) => (
               <option key={st.name} value={st.name}>
-                {st.name === 'Todas' ? 'Todas as lojas' : st.name} ({st.count})
+                {st.name === 'Todas' ? 'Todas as lojas' : st.name} ({Number(st.count).toLocaleString('pt-BR')})
               </option>
             ))}
           </select>
@@ -201,13 +278,11 @@ export default function MultiStoreCatalogSection({
             id="vitrine-sort"
             aria-label="Ordenar ofertas"
             value={sortBy}
-            onChange={(e) => {
-              setSortBy(e.target.value);
-              resetPaging();
-            }}
+            onChange={(e) => setSortBy(e.target.value)}
             className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
           >
             <option value="featured">Destaques</option>
+            <option value="recent">Mais recentes (Ao vivo)</option>
             <option value="discount">Maior desconto</option>
             <option value="price_asc">Menor preço</option>
             <option value="price_desc">Maior preço</option>
@@ -221,10 +296,7 @@ export default function MultiStoreCatalogSection({
           <button
             key={cat.name}
             type="button"
-            onClick={() => {
-              setCategoryFilter(cat.name);
-              resetPaging();
-            }}
+            onClick={() => setCategoryFilter(cat.name)}
             className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
               categoryFilter === cat.name
                 ? 'bg-slate-900 text-white'
@@ -237,7 +309,12 @@ export default function MultiStoreCatalogSection({
       </div>
 
       {/* Grade de produtos com respiro generoso */}
-      {filteredItems.length === 0 ? (
+      {loadingPage && !serverItems ? (
+        <div className="py-16 text-center">
+          <RefreshCw className="w-6 h-6 text-[#FF7A00] animate-spin mx-auto mb-2" />
+          <p className="text-xs text-slate-500">Carregando catálogo completo...</p>
+        </div>
+      ) : visibleItems.length === 0 ? (
         <div className="py-16 text-center rounded-2xl border border-slate-200 bg-slate-50/50">
           <p className="text-sm font-semibold text-slate-700">
             Nenhum produto encontrado para essa busca.
@@ -248,20 +325,28 @@ export default function MultiStoreCatalogSection({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
-            {filteredItems.slice(0, visibleLimit).map((item) => (
-              <ProductCard key={item.id} item={item} />
+          <div
+            className={`grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5 transition-opacity ${
+              loadingPage ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
+            {visibleItems.map((item) => (
+              <ProductCard key={item.id} item={item} onImageError={handleImageError} />
             ))}
           </div>
 
-          {filteredItems.length > visibleLimit && (
+          {serverHasMore && remainingCount > 0 && (
             <div className="pt-4 text-center">
               <button
                 type="button"
-                onClick={() => setVisibleLimit((v) => v + SITE_CONFIG.catalog.pageStep)}
-                className="inline-flex items-center justify-center rounded-full border border-slate-300 bg-white hover:bg-slate-50 px-7 py-2.5 text-sm font-semibold text-slate-800 transition-colors"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="inline-flex items-center justify-center gap-2 rounded-full border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 px-7 py-2.5 text-sm font-semibold text-slate-800 transition-colors"
               >
-                Ver mais ofertas ({filteredItems.length - visibleLimit})
+                {loadingMore && <RefreshCw className="w-4 h-4 animate-spin" />}
+                <span>
+                  Ver mais ofertas ({remainingCount.toLocaleString('pt-BR')})
+                </span>
               </button>
             </div>
           )}

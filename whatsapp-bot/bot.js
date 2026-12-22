@@ -83,7 +83,7 @@ const {
 const { getAllAlerts, checkMatchingAlerts, countTotalAlerts, initAlerts } = require('./alerts');
 const { recordClick, getAnalyticsSummary, initAnalytics } = require('./analytics');
 const { fetchCuratedDeals } = require('./crawler');
-const { requireApiAuth, securityHeaders, maskSensitiveData } = require('./security');
+const { requireApiAuth, securityHeaders, maskSensitiveData, isLocalRequest, extractApiKey, isValidApiKey } = require('./security');
 const awinCatalog = require('./awinCatalog');
 const {
   getNextAwinDeal,
@@ -149,6 +149,68 @@ const { searchMultiStoreOffers, formatInstantSearchReply, checkSearchCooldown } 
 const { generateTerabyteKitDeal } = require('./kitBuilder');
 const { buildVoucherBulletinMessage } = require('./voucherBulletin');
 const { generateTerabyteReelsVideo } = require('./terabyteReelsFactory');
+const {
+  defaultCategoryCoordinator,
+  classifyOfferCategory,
+  appendSiteVitrineFooter
+} = require('./categoryAgents');
+
+// ── Coordenação entre processos (Bot WhatsApp ↔ 30 Agentes do Site) ──────────
+const SHARED_PECHINCHOU_LOCK = path.resolve(__dirname, '..', 'backend', 'data', '.pechinchou_sync_lock.json');
+const BACKEND_BRAND_AGENTS_CACHE = path.resolve(__dirname, '..', 'backend', 'data', 'brand_agents_cache.json');
+
+function acquireSharedCrawlLease(owner = 'whatsapp-bot', ttlMs = 90000) {
+  try {
+    const now = Date.now();
+    if (fs.existsSync(SHARED_PECHINCHOU_LOCK)) {
+      const existing = JSON.parse(fs.readFileSync(SHARED_PECHINCHOU_LOCK, 'utf8'));
+      if (existing && existing.owner !== owner && Number(existing.expiresAt) > now) {
+        return false;
+      }
+    }
+    fs.mkdirSync(path.dirname(SHARED_PECHINCHOU_LOCK), { recursive: true });
+    fs.writeFileSync(
+      SHARED_PECHINCHOU_LOCK,
+      JSON.stringify({ owner, pid: process.pid, acquiredAt: now, expiresAt: now + ttlMs }),
+      'utf8'
+    );
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
+function releaseSharedCrawlLease(owner = 'whatsapp-bot') {
+  try {
+    if (!fs.existsSync(SHARED_PECHINCHOU_LOCK)) return;
+    const existing = JSON.parse(fs.readFileSync(SHARED_PECHINCHOU_LOCK, 'utf8'));
+    if (existing && existing.owner === owner) {
+      fs.unlinkSync(SHARED_PECHINCHOU_LOCK);
+    }
+  } catch (_) {}
+}
+
+function readFreshBackendBrandDeals(maxAgeMs = 25 * 60 * 1000, maxItems = 2) {
+  try {
+    if (!fs.existsSync(BACKEND_BRAND_AGENTS_CACHE)) return [];
+    const raw = JSON.parse(fs.readFileSync(BACKEND_BRAND_AGENTS_CACHE, 'utf8'));
+    const sweepMs = Date.parse(raw?.lastSweepAt || '');
+    if (!Number.isFinite(sweepMs) || Date.now() - sweepMs > maxAgeMs) return [];
+    const pool = [];
+    for (const ag of Object.values(raw?.agents || {})) {
+      for (const it of (Array.isArray(ag?.liveItems) ? ag.liveItems : [])) {
+        if (!it || !it.title || !it.affiliateUrl || !it.price) continue;
+        // Só reaproveita ofertas realmente fortes (>= 25% OFF ou com cupom ativo)
+        if ((Number(it.discountPercent) || 0) < 25 && !it.couponCode) continue;
+        pool.push(it);
+      }
+    }
+    pool.sort((a, b) => (Number(b.discountPercent) || 0) - (Number(a.discountPercent) || 0));
+    return pool.slice(0, maxItems);
+  } catch (_) {
+    return [];
+  }
+}
 
 let sharp = null;
 try {
@@ -459,21 +521,39 @@ async function executeQueuedDelivery(item) {
     return { delivered: 0, skipped: true, reason: `quality_gate:${qualityCheck.reason}` };
   }
 
-  // 3. Deduplicação unificada persistente (checagem pré-envio)
+  // 3. Resolução inteligente de alvos (Grupo VIP Principal + 1 Agente de Categoria correspondente, sem conflito)
   const urlsInText = rawText.match(/(https?:\/\/[^\s]+)/g) || [];
   const extractedIds = urlsInText.map(extractCanonicalId).filter(Boolean);
   const canonicalIds = [...new Set([...(item.canonicalIds || []), ...extractedIds])];
   const keyword = item.keyword || item.title || extractProductKeyword(rawText);
 
-  if (!item.skipDedup && defaultDedupStore.isDuplicate({ canonicalIds, keyword, rawText })) {
-    logEntry('SKIP', `Deduplicação unificada: oferta já postada recentemente [${keyword || 'Produto'}]`);
-    return { delivered: 0, skipped: true, reason: 'duplicate' };
-  }
-
-  const jidsToSend = getTargetJids().filter((j) => j.endsWith('@g.us'));
-  if (jidsToSend.length === 0) {
+  const mainJids = getTargetJids().filter((j) => j.endsWith('@g.us'));
+  const routing = defaultCategoryCoordinator.resolveDeliveryTargets(item, mainJids);
+  if (routing.targets.length === 0) {
+    if (routing.skippedTargets.length > 0) {
+      logEntry('QUEUE', `⏳ Grupos alvo em cooldown/teto por hora (${routing.skippedTargets.map((s) => s.reason).join(', ')}).`);
+      return { delivered: 0, skipped: true, reason: 'group_rate_limited' };
+    }
     logEntry('WARN', 'Nenhum grupo VIP @g.us configurado para envio.');
     return { delivered: 0, reason: 'no_target_group' };
+  }
+
+  // Filtra deduplicação de forma independente por grupo destino (evita bloqueio cruzado entre Principal e Categoria)
+  const eligibleTargets = [];
+  for (const target of routing.targets) {
+    if (!item.skipDedup) {
+      const isDupForGroup = defaultDedupStore.isDuplicate({ canonicalIds, keyword, rawText, scope: target.jid })
+        || (target.role === 'main' && defaultDedupStore.isDuplicate({ canonicalIds, keyword, rawText }));
+      if (isDupForGroup) {
+        continue;
+      }
+    }
+    eligibleTargets.push(target);
+  }
+
+  if (eligibleTargets.length === 0) {
+    logEntry('SKIP', `Deduplicação unificada: oferta já postada recentemente nos grupos alvo [${keyword || 'Produto'}]`);
+    return { delivered: 0, skipped: true, reason: 'duplicate' };
   }
 
   // 4. Preparação de mídia HD padronizada (800×800 + selo % OFF + MENOR PREÇO + marca PreçoSmart)
@@ -507,11 +587,19 @@ async function executeQueuedDelivery(item) {
     } catch (_) {}
   }
 
-  // 5. Encurtamento de links e envio efetivo (ZERO marcação fantasma!)
-  const finalText = await shortenLinksInText(rawText);
+  // 5. Encurtamento de links + link oficial da Vitrine Web (sem alterar links de afiliado) e envio serializado anti-conflito
+  const shortenedText = await shortenLinksInText(rawText);
+  const finalText = item.skipSiteFooter ? shortenedText : appendSiteVitrineFooter(shortenedText);
+  const interGroupDelayMs = Math.max(1500, Number(defaultCategoryCoordinator.getConfig().limits?.interGroupDelayMs) || 4500);
   let deliveredCount = 0;
+  const deliveredLabels = [];
 
-  for (const targetJid of jidsToSend) {
+  for (let tIdx = 0; tIdx < eligibleTargets.length; tIdx++) {
+    const target = eligibleTargets[tIdx];
+    const targetJid = target.jid;
+    if (tIdx > 0) {
+      await new Promise((r) => setTimeout(r, interGroupDelayMs));
+    }
     try {
       let sentMsg = null;
       if (item.type === 'video' && item.buffer) {
@@ -527,28 +615,41 @@ async function executeQueuedDelivery(item) {
         messageStore.set(sentMsg.key.id, sentMsg);
       }
       deliveredCount++;
+      deliveredLabels.push(`${target.agentCode}(${target.label})`);
+      defaultCategoryCoordinator.recordGroupDelivery(targetJid, item.title || keyword || 'Oferta');
+      if (!item.skipDedup) {
+        defaultDedupStore.recordSent({ canonicalIds, keyword, rawText, scope: targetJid });
+        if (target.role === 'main') {
+          defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
+        }
+      }
     } catch (sendErr) {
-      logEntry('WARN', `Falha ao enviar mídia no grupo ${targetJid}, tentando texto: ${sendErr.message}`);
+      logEntry('WARN', `Falha ao enviar mídia no grupo ${target.label} (${targetJid}), tentando texto: ${sendErr.message}`);
       try {
         const fallbackMsg = await waSocket.sendMessage(targetJid, { text: finalText });
         if (fallbackMsg?.key?.id && fallbackMsg?.message) {
           messageStore.set(fallbackMsg.key.id, fallbackMsg);
         }
         deliveredCount++;
+        deliveredLabels.push(`${target.agentCode}(${target.label})`);
+        defaultCategoryCoordinator.recordGroupDelivery(targetJid, item.title || keyword || 'Oferta');
+        if (!item.skipDedup) {
+          defaultDedupStore.recordSent({ canonicalIds, keyword, rawText, scope: targetJid });
+          if (target.role === 'main') {
+            defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
+          }
+        }
       } catch (textErr) {
-        logEntry('ERROR', `Falha definitiva ao enviar para ${targetJid}: ${textErr.message}`);
+        logEntry('ERROR', `Falha definitiva ao enviar para ${target.label} (${targetJid}): ${textErr.message}`);
       }
     }
   }
 
-  // 6. Registra sucesso e deduplicação SOMENTE após entrega real confirmada!
+  // 6. Registra telemetria após entrega real confirmada!
   if (deliveredCount > 0) {
     globalThis.__lastDispatchAt = Date.now();
     recordDailyStoreDelivery(item.store || item.source || 'Outros');
-    if (!item.skipDedup) {
-      defaultDedupStore.recordSent({ canonicalIds, keyword, rawText });
-    }
-    logEntry('SENT', `[${item.source || 'QUEUE'}] Oferta entregue em ${deliveredCount} grupo(s): ${item.title || keyword || 'Oferta'} | Fila restante: ${dispatchQueue.length}`);
+    logEntry('SENT', `[${item.source || 'QUEUE'}] Entregue via [${deliveredLabels.join(' + ')}]: ${item.title || keyword || 'Oferta'} | Fila restante: ${dispatchQueue.length}`);
 
     try {
       const matchedAlerts = checkMatchingAlerts(finalText);
@@ -768,7 +869,17 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, 'dashboard')));
+
+// Bloqueia varreduras automatizadas de vulnerabilidades (.env, .git, wp-admin, *.php, *.sql)
+app.use((req, res, next) => {
+  const p = String(req.path || '').toLowerCase();
+  if (/(?:^\/\.|wp-admin|wp-login|phpmyadmin|xmlrpc|\.php$|\.sql$|\.bak$|\.env)/i.test(p)) {
+    return res.status(404).end();
+  }
+  next();
+});
+
+app.use(express.static(path.join(__dirname, 'dashboard'), { index: false }));
 
 app.get('/media/:id.jpg', (req, res) => {
   const item = mediaCache.get(req.params.id);
@@ -778,9 +889,15 @@ app.get('/media/:id.jpg', (req, res) => {
   res.send(item.buffer);
 });
 
-app.get('/', (req, res) => res.send(dashboardHtml));
+app.get('/', (req, res) => {
+  // Em produção na nuvem, não expõe o painel administrativo para visitantes sem autenticação
+  if (process.env.NODE_ENV === 'production' && !isLocalRequest(req) && !isValidApiKey(extractApiKey(req))) {
+    return res.json({ service: 'precosmart-bot', status: 'online' });
+  }
+  return res.send(dashboardHtml);
+});
 
-app.get('/dashboard', (req, res) => {
+app.get('/dashboard', requireApiAuth, (req, res) => {
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -859,8 +976,12 @@ app.get('/dashboard', (req, res) => {
   res.send(html);
 });
 
-// Health-check leve para guardian.js / backup-server.js / Render (não expõe dados sensíveis)
+// Health-check leve para guardian.js / backup-server.js / Render (não expõe telemetria interna em produção sem auth)
 app.get('/api/health', (req, res) => {
+  const isAuthedOrLocal = isLocalRequest(req) || isValidApiKey(extractApiKey(req));
+  if (process.env.NODE_ENV === 'production' && !isAuthedOrLocal) {
+    return res.json({ ok: true, connected: !!isConnected });
+  }
   const now = Date.now();
   const lastDispatchAt = globalThis.__lastDispatchAt || 0;
   const connectedAt = globalThis.__connectedAt || 0;
@@ -877,6 +998,7 @@ app.get('/api/health', (req, res) => {
     queueLength: dispatchQueue.length,
     hourlySentCount: dispatchQueue.getHourlySentCount(now),
     rateLimited: dispatchQueue.getWaitUntilHourlySlotMs(now) > 0,
+    categoryAgentsActive: defaultCategoryCoordinator.getStatus(now).activeCategoryAgents,
     rssMb: Math.round(process.memoryUsage().rss / 1048576),
     sessionLocked: globalSessionLock ? globalSessionLock.isOwner : false
   });
@@ -957,7 +1079,16 @@ app.get('/r/:code', (req, res) => {
   res.status(404).send('Link de oferta não encontrado ou expirado.');
 });
 
-app.get('/api/analytics', (req, res) => res.json(getAnalyticsSummary()));
+app.get('/api/analytics', requireApiAuth, (req, res) => res.json(getAnalyticsSummary()));
+
+app.get('/api/category-agents', requireApiAuth, (req, res) => {
+  res.json({
+    ok: true,
+    queueLength: dispatchQueue.length,
+    hourlySentCount: dispatchQueue.getHourlySentCount(),
+    ...defaultCategoryCoordinator.getStatus()
+  });
+});
 
 app.post('/api/crawler/run', requireApiAuth, async (req, res) => {
   try {
@@ -1443,7 +1574,39 @@ app.post('/api/send-custom', requireApiAuth, async (req, res) => {
 });
 
 // ── Rotação Multi-Catálogo (Sempre via DispatchQueue Anti-Ban) ───────────────
-async function pickNextMultiCatalogCandidate() {
+async function pickNextMultiCatalogCandidate(preferredCategoryId = null) {
+  // Se uma categoria da Comunidade está com menos ofertas recentes, prioriza marcas dela sem furar a fila
+  if (preferredCategoryId === 'hardware_gamer') {
+    try {
+      const hw = (Math.random() < 0.6 ? getSpecificTerabyteDeal() : await getSpecificKabumDeal()) || getSpecificTerabyteDeal();
+      if (hw) return hw;
+    } catch (_) {}
+  } else if (preferredCategoryId === 'moda_calcados') {
+    try {
+      const modaPickers = [getSpecificNikeDeal, getSpecificPumaDeal, getSpecificMizunoDeal, getSpecificOlympikusDeal, getSpecificCeaDeal, getSpecificHavaianasDeal, getSpecificLacosteDeal];
+      const fn = modaPickers[Math.floor(Math.random() * modaPickers.length)];
+      const moda = await fn();
+      if (moda) return moda;
+    } catch (_) {}
+  } else if (preferredCategoryId === 'casa_eletro') {
+    try {
+      const casaPickers = [getSpecificStanleyDeal, getSpecificNinjaDeal, getSpecificLGDeal, getSpecificLegoDeal];
+      const fn = casaPickers[Math.floor(Math.random() * casaPickers.length)];
+      const casa = await fn();
+      if (casa) return casa;
+    } catch (_) {}
+  } else if (preferredCategoryId === 'beleza_cuidados') {
+    try {
+      const bel = await getSpecificVenancioDeal();
+      if (bel) return bel;
+    } catch (_) {}
+  } else if (preferredCategoryId === 'shopee_cupons') {
+    try {
+      const shp = await getSpecificShopeeDeal();
+      if (shp) return shp;
+    } catch (_) {}
+  }
+
   const turns = loadSchedulesConfig().rotation?.catalogTurns || ['ml', 'amazon', 'awin', 'shopee', 'awin', 'nike', 'tiktok', 'magalu'];
   const idx = ((global.__masterRotTurn = (global.__masterRotTurn || 0) + 1) % turns.length);
   const slot = turns[idx];
@@ -1532,14 +1695,20 @@ async function dispatchNextAwinRotation(options = {}) {
   if (!isConnected || !waSocket) return null;
 
   // Em ticks automáticos, evita inflar a fila se já há ofertas aguardando o jitter anti-ban
-  if (!force && dispatchQueue.length >= 2) {
+  if (!force && dispatchQueue.length >= 3) {
     return null;
   }
 
   try {
+    // Em rodadas alternadas, equilibra a categoria da Comunidade com menos ofertas enviadas na última hora
+    global.__catBalanceCounter = (global.__catBalanceCounter || 0) + 1;
+    const underServed = (!force && global.__catBalanceCounter % 2 === 0)
+      ? defaultCategoryCoordinator.getLeastServedCategoryAgent()
+      : null;
+
     let deal = null;
     for (let attempt = 0; attempt < 6; attempt++) {
-      const candidate = await pickNextMultiCatalogCandidate();
+      const candidate = await pickNextMultiCatalogCandidate(attempt < 2 && underServed ? underServed.id : null);
       if (!candidate || !candidate.text) continue;
 
       const qualityCheck = validateOfferBeforeDispatch(candidate);
@@ -1569,6 +1738,13 @@ async function dispatchNextAwinRotation(options = {}) {
 
     const rawUrl = deal.rawUrl || deal.url || '';
     const cid = rawUrl ? extractCanonicalId(rawUrl) : null;
+    const communityCategory = classifyOfferCategory({
+      store: deal.store,
+      title: deal.title,
+      text: deal.text,
+      url: deal.url,
+      source: force ? 'ROTATION_MANUAL' : 'ROTATION_AUTO'
+    });
     const enqueued = dispatchQueue.enqueue({
       type: deal.imageUrl ? 'image' : 'text',
       imageUrl: deal.imageUrl || null,
@@ -1576,6 +1752,8 @@ async function dispatchNextAwinRotation(options = {}) {
       title: deal.title,
       store: deal.store,
       url: deal.url,
+      discountPercent: deal.discountPercent || extractDiscountFromText(deal.text) || 0,
+      communityCategory,
       canonicalIds: [deal.id, cid].filter(Boolean),
       keyword: deal.title,
       source: force ? 'ROTATION_MANUAL' : 'ROTATION_AUTO',
@@ -1584,7 +1762,7 @@ async function dispatchNextAwinRotation(options = {}) {
     }, { priority: force, bypassLimit: force });
 
     if (!enqueued.accepted) return null;
-    logEntry('ROTATION', `[Piloto Automático] Oferta enfileirada (${deal.store}): ${deal.title}`);
+    logEntry('ROTATION', `[Piloto Automático] Oferta enfileirada (${deal.store} -> ${communityCategory || 'VIP'}): ${deal.title}`);
     return deal;
   } catch (err) {
     logEntry('ERROR', `Erro na rotação Multi-Catálogo: ${err.message}`);
@@ -1602,13 +1780,21 @@ async function autoUpdatePechinchouDeals(options = {}) {
   if (!isConnected || !waSocket) return 0;
   if (pechinchouInFlight) return 0;
 
+  // Evita colisão simultânea com a frota de 30 agentes do site (Vitrine Web)
+  if (!force && !acquireSharedCrawlLease('whatsapp-bot', 90000)) {
+    logEntry('PECHINCHOU_AUTO', '⏳ Frota do site em varredura ativa; aguardando próximo ciclo para evitar conflito.');
+    return 0;
+  }
+
   pechinchouInFlight = true;
   try {
-    logEntry('PECHINCHOU_AUTO', '🔍 Varredura Pechinchou: buscando ofertas nas lojas parceiras...');
+    logEntry('PECHINCHOU_AUTO', '🔍 Varredura coordenada: buscando melhores promoções sem sobrecarregar filas...');
     const deals = await fetchAffiliatedStoresDeals(1);
+    const MAX_PER_TICK = force ? 6 : 4;
     let newCount = 0;
 
     for (const d of deals) {
+      if (newCount >= MAX_PER_TICK) break;
       if (!d || !d.id) continue;
       const idKey = String(d.id);
       if (seenPechinchouIds.has(idKey)) continue;
@@ -1620,14 +1806,23 @@ async function autoUpdatePechinchouDeals(options = {}) {
       }
 
       const isBugDeal = isFlashBugOffer({ discountPercent: d.discountPercent, text: d.formattedText });
+      const communityCategory = classifyOfferCategory({
+        store: d.store || 'Pechinchou',
+        title: d.title,
+        text: d.formattedText,
+        url: d.url || d.affiliateUrl || '',
+        source: 'pechinchou'
+      });
       const r = dispatchQueue.enqueue({
         type: d.imageUrl ? 'image' : 'text',
         imageUrl: d.imageUrl,
         text: d.formattedText,
+        url: d.url || d.affiliateUrl || '',
         canonicalIds: d.canonicalIds || (d.canonicalId ? [d.canonicalId] : []),
         title: d.title,
         store: d.store || 'Pechinchou',
-        discountPercent: d.discountPercent || null,
+        discountPercent: d.discountPercent || 0,
+        communityCategory,
         isAllTimeLow: isBugDeal,
         keyword: d.title,
         source: 'pechinchou',
@@ -1636,9 +1831,46 @@ async function autoUpdatePechinchouDeals(options = {}) {
       if (r.accepted) newCount++;
     }
 
+    // Reaproveita descobertas frescas dos 30 Agentes de Marca do site (zero requisição duplicada!)
+    if (newCount < MAX_PER_TICK) {
+      const siteFreshDeals = readFreshBackendBrandDeals(25 * 60 * 1000, Math.min(2, MAX_PER_TICK - newCount));
+      for (const sd of siteFreshDeals) {
+        const sdKey = `site_${sd.id}`;
+        if (seenPechinchouIds.has(sdKey)) continue;
+        seenPechinchouIds.add(sdKey);
+        const priceLine = sd.oldPrice
+          ? `📉 De ~${sd.oldPrice}~ → 🔥 *POR ${sd.price}*${sd.discountPercent >= 5 ? ` *(-${sd.discountPercent}% OFF)*` : ''}`
+          : `🔥 *POR APENAS: ${sd.price}*`;
+        const couponLine = sd.couponCode ? `\n🎟️ *Cupom:* \`${sd.couponCode}\` _(toque para copiar)_` : '';
+        const formattedText = `⚡ *ACHADO AO VIVO • ${sd.store}* 🔥\n\n🛒 *${sd.title}*\n\n${priceLine}${couponLine}\n\n👇 *GARANTA COM DESCONTO AGORA:*\n🔗 ${sd.affiliateUrl}\n\n⏳ _Estoque promocional limitado — pode subir a qualquer momento!_`;
+        const communityCategory = classifyOfferCategory({
+          store: sd.store,
+          title: sd.title,
+          text: formattedText,
+          url: sd.affiliateUrl,
+          source: 'brand_agent_bridge'
+        });
+        const r = dispatchQueue.enqueue({
+          type: sd.imageUrl ? 'image' : 'text',
+          imageUrl: sd.imageUrl || null,
+          text: formattedText,
+          url: sd.affiliateUrl,
+          canonicalIds: [extractCanonicalId(sd.affiliateUrl), sd.id].filter(Boolean),
+          title: sd.title,
+          store: sd.store,
+          discountPercent: Number(sd.discountPercent) || 0,
+          communityCategory,
+          keyword: sd.title,
+          source: 'brand_agent_bridge',
+          force: false
+        }, { priority: (Number(sd.discountPercent) || 0) >= 40 });
+        if (r.accepted) newCount++;
+      }
+    }
+
     if (newCount > 0) {
       pechinchouStateStore.set('seenIds', Array.from(seenPechinchouIds)).catch(() => {});
-      logEntry('PECHINCHOU_AUTO', `✅ ${newCount} nova(s) oferta(s) Pechinchou enfileirada(s).`);
+      logEntry('PECHINCHOU_AUTO', `✅ ${newCount} nova(s) oferta(s) coordenada(s) enfileirada(s).`);
     } else {
       logEntry('PECHINCHOU_AUTO', 'Varredura concluída: nenhuma oferta nova no momento.');
     }
@@ -1647,6 +1879,7 @@ async function autoUpdatePechinchouDeals(options = {}) {
     logEntry('WARN', 'Erro no auto-update Pechinchou: ' + err.message);
     return 0;
   } finally {
+    releaseSharedCrawlLease('whatsapp-bot');
     pechinchouInFlight = false;
   }
 }
@@ -3765,8 +3998,8 @@ async function handleIncomingMessage(sock, msg) {
 
   if (msg.key.fromMe) return;
 
-  const vipGroups = getTargetJids();
-  if (vipGroups.includes(remoteJid)) {
+  const ownedGroupJids = defaultCategoryCoordinator.getAllOwnedGroupJids(getTargetJids());
+  if (ownedGroupJids.has(remoteJid)) {
     // Moderação anti-link no grupo VIP
     const rawOwners = process.env.OWNER_NUMBER || '';
     const ownerList = rawOwners.split(/[,;\s]+/).map((n) => n.replace(/[^0-9]/g, '')).filter(Boolean);
@@ -3873,11 +4106,20 @@ async function handleIncomingMessage(sock, msg) {
       buffer = Buffer.concat(chunks);
     }
 
+    const communityCategory = classifyOfferCategory({
+      title: productKeyword || '',
+      text: newText,
+      source: isFromNikeSource ? 'NIKE_MONITOR' : 'MIRROR',
+      store: isFromNikeSource ? 'Nike Brasil' : ''
+    });
+
     const r = dispatchQueue.enqueue({
       type: mediaType,
       buffer,
       text: newText,
       title: productKeyword || 'Oferta Espelhada',
+      store: isFromNikeSource ? 'Nike Brasil' : '',
+      communityCategory,
       canonicalIds,
       keyword: productKeyword,
       source: isFromNikeSource ? 'NIKE_MONITOR' : 'MIRROR'
@@ -4051,20 +4293,22 @@ async function connectWhatsApp() {
             ];
             const explicitSources = (process.env.SOURCE_GROUP_JIDS || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
 
+            const ownedJids = defaultCategoryCoordinator.getAllOwnedGroupJids(getTargetJids());
+
             sourceGroupJids = Object.values(participating)
               .filter((g) => {
-                if (!g?.id || g.id === groupJid) return false;
+                if (!g?.id || g.id === groupJid || ownedJids.has(g.id)) return false;
                 if (explicitSources.includes(g.id)) return true;
                 const sub = (g.subject || '').toLowerCase();
                 return promoKeywords.some((kw) => sub.includes(kw));
               })
               .map((g) => g.id);
 
-            logEntry('GROUP', `Fontes sincronizadas (${sourceGroupJids.length} canais de ofertas)`);
+            logEntry('GROUP', `Fontes sincronizadas (${sourceGroupJids.length} canais de ofertas; ${ownedJids.size} grupos próprios protegidos contra eco)`);
             for (const code of SOURCE_INVITE_CODES) {
               try {
                 const jid = await sock.groupAcceptInvite(code);
-                if (jid && !sourceGroupJids.includes(jid) && jid !== groupJid) {
+                if (jid && !sourceGroupJids.includes(jid) && jid !== groupJid && !ownedJids.has(jid)) {
                   sourceGroupJids.push(jid);
                 }
               } catch (_) {}

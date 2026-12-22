@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test test/db-seed.test.js test/vitrine-links.test.js"
+    "test": "node --test test/db-seed.test.js test/vitrine-links.test.js test/security.test.js"
   },
   "dependencies": {
     "compression": "^1.7.4",

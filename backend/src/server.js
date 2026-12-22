@@ -3,68 +3,76 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import compression from 'compression';
-import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, initDB } from './db.js';
 import { decorateAffiliateUrl } from './affiliateLinks.js';
-import { buildVitrinePayload } from './vitrineService.js';
+import {
+  clearVitrineCache,
+  getVerifiedVitrinePayload,
+  queryVitrineProducts,
+  verifyAwinVitrineImages,
+} from './vitrineService.js';
+import {
+  getBrandAgentsStatus,
+  runAllBrandAgents,
+  runSingleBrandAgent,
+  startBrandAgentsFleet,
+} from './brandAgents.js';
+import {
+  buildHelmetConfig,
+  createAdminAuthMiddleware,
+  createSiteGeoMiddleware,
+  extraSecurityHeadersMiddleware,
+  isSafeHttpUrl,
+  scannerBlockerMiddleware,
+} from './securityMiddleware.js';
 
 initDB();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-// 🛡️ Reverse Proxy Trust (Render.com)
+// 🛡️ Reverse Proxy Trust (Render.com / Cloudflare) e remoção de fingerprinting
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
-// 🛡️ Blindagem de Headers HTTP (OWASP) e Logs
-app.use(helmet({ contentSecurityPolicy: false }));
+// 🛡️ Bloqueio imediato de sondas maliciosas (.env, .git, wp-admin, *.php, *.sql)
+app.use(scannerBlockerMiddleware);
+
+// 🛡️ Blindagem de Headers HTTP (CSP restritivo, Permissions-Policy, HSTS, X-Frame-Options)
+app.use(helmet(buildHelmetConfig(process.env)));
+app.use(extraSecurityHeadersMiddleware);
 app.use(morgan('combined'));
 app.use(compression());
 
-// 🛡️ Autenticação de Operações Administrativas (POST / DELETE / PUT)
-function requireAdminAuth(req, res, next) {
-  // Consultas públicas (GET) e cálculo da cesta continuam liberadas
-  if (req.method === 'GET' || req.path === '/basket/optimize') return next();
+// 🛡️ Bloqueio geográfico opcional para o site (ative SITE_ALLOWED_COUNTRIES=BR no Render/Cloudflare)
+app.use(createSiteGeoMiddleware(process.env));
 
-  const apiKey = req.headers['x-api-key'] || (req.headers['authorization']?.replace(/^Bearer\s+/i, ''));
-  const configuredKey = process.env.API_SECRET_KEY;
-  const isLocal = process.env.NODE_ENV !== 'production' && (req.ip?.includes('127.0.0.1') || req.ip?.includes('::1'));
+// 🛡️ Autenticação de Operações Administrativas (timing-safe + geo-guard + anti-força-bruta)
+app.use('/api', createAdminAuthMiddleware(process.env));
 
-  if (apiKey) {
-    const validKeys = [configuredKey].filter(Boolean);
-    for (const validKey of validKeys) {
-      const bufKey = Buffer.from(String(apiKey));
-      const bufConfig = Buffer.from(String(validKey));
-      if (bufKey.length === bufConfig.length && crypto.timingSafeEqual(bufKey, bufConfig)) {
-        return next();
-      }
-    }
-  }
-
-  if (isLocal) {
-    return next();
-  }
-
-  return res.status(401).json({ error: 'Acesso não autorizado para alteração de dados.' });
-}
-app.use('/api', requireAdminAuth);
-
-// 🛡️ Rate Limiting Leve (Anti-DoS e Anti-Bombardeio)
+// 🛡️ Rate Limiting Anti-DoS (com teto de memória contra flood de IPs falsos)
 const requestCounts = new Map();
-setInterval(() => {
+const MAX_TRACKED_RATE_IPS = 5000;
+const rateCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [ip, r] of requestCounts.entries()) {
     if (now > r.resetTime) requestCounts.delete(ip);
   }
 }, 60 * 1000);
+if (typeof rateCleanupTimer.unref === 'function') rateCleanupTimer.unref();
 
 app.use((req, res, next) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const windowMs = 60 * 1000;
   const maxPerWindow = 120;
+
+  if (requestCounts.size >= MAX_TRACKED_RATE_IPS && !requestCounts.has(ip)) {
+    const oldestKey = requestCounts.keys().next().value;
+    if (oldestKey) requestCounts.delete(oldestKey);
+  }
 
   const record = requestCounts.get(ip) || { count: 0, resetTime: now + windowMs };
   if (now > record.resetTime) {
@@ -182,26 +190,32 @@ app.get('/api/stores', (req, res) => {
     const stores = db.prepare('SELECT * FROM stores ORDER BY name ASC').all();
     res.json(stores);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/stores GET]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar lojas.' });
   }
 });
 
 app.post('/api/stores', (req, res) => {
   try {
     const { name, type, website, color } = req.body;
-    if (!name) {
+    const safeName = cleanInput(name, 80);
+    if (!safeName) {
       return res.status(400).json({ error: 'Nome da loja é obrigatório' });
     }
+    const safeType = type === 'physical' ? 'physical' : 'online';
+    const safeWebsite = website && isSafeHttpUrl(website) ? cleanInput(website, 240) : '';
+    const safeColor = typeof color === 'string' && /^#[0-9a-f]{3,8}$/i.test(color.trim()) ? color.trim() : '#3B82F6';
 
     const stmt = db.prepare(`
       INSERT INTO stores (name, type, website, color)
       VALUES (?, ?, ?, ?)
     `);
-    const result = stmt.run(name, type || 'online', website || '', color || '#3B82F6');
+    const result = stmt.run(safeName, safeType, safeWebsite, safeColor);
     const newStore = db.prepare('SELECT * FROM stores WHERE id = ?').get(result.lastInsertRowid);
     res.status(201).json(newStore);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/stores POST]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao cadastrar loja.' });
   }
 });
 
@@ -211,7 +225,8 @@ app.delete('/api/stores/:id', (req, res) => {
     db.prepare('DELETE FROM stores WHERE id = ?').run(id);
     res.status(204).send();
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/stores DELETE]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao remover loja.' });
   }
 });
 
@@ -241,7 +256,8 @@ app.get('/api/quotes', (req, res) => {
     const quotes = db.prepare(query).all(...params).map((q) => ({ ...q, url: decorateAffiliateUrl(q.url) }));
     res.json(quotes);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/quotes GET]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar cotações.' });
   }
 });
 
@@ -256,12 +272,13 @@ app.post('/api/quotes', (req, res) => {
     if (isNaN(numPrice) || numPrice <= 0) {
       return res.status(400).json({ error: 'Preço inválido' });
     }
+    const safeUrl = url && isSafeHttpUrl(url) ? cleanInput(url, 400) : '';
 
     const stmt = db.prepare(`
       INSERT INTO price_quotes (product_id, store_id, price, url, in_stock, quoted_at)
       VALUES (?, ?, ?, ?, ?, datetime('now'))
     `);
-    const result = stmt.run(product_id, store_id, numPrice, url || '', in_stock !== undefined ? (in_stock ? 1 : 0) : 1);
+    const result = stmt.run(product_id, store_id, numPrice, safeUrl, in_stock !== undefined ? (in_stock ? 1 : 0) : 1);
     
     const newQuote = db.prepare(`
       SELECT q.*, p.name as product_name, s.name as store_name, s.color as store_color
@@ -273,7 +290,8 @@ app.post('/api/quotes', (req, res) => {
 
     res.status(201).json(newQuote);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/quotes POST]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao registrar cotação.' });
   }
 });
 
@@ -345,7 +363,8 @@ app.get('/api/comparison', (req, res) => {
 
     res.json({ products: comparisonList, stores });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/comparison]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao gerar comparação.' });
   }
 });
 
@@ -365,7 +384,8 @@ app.get('/api/products/:id/history', (req, res) => {
 
     res.json(history);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/products/:id/history]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar histórico.' });
   }
 });
 
@@ -478,13 +498,18 @@ app.post('/api/basket/optimize', (req, res) => {
       splitSavings
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[ERROR /api/basket/optimize]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao otimizar cesta.' });
   }
 });
 
 // ==========================================
-// ESTATÍSTICAS GERAIS
+// ESTATÍSTICAS GERAIS & HEALTH CHECK
 // ==========================================
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, service: 'precosmart-backend' });
+});
+
 app.get('/api/stats', (req, res) => {
   try {
     const productsCount = db.prepare('SELECT COUNT(*) as count FROM products').get().count;
@@ -500,7 +525,8 @@ app.get('/api/stats', (req, res) => {
       categories
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[DB ERROR /api/stats]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar estatísticas.' });
   }
 });
 
@@ -510,33 +536,118 @@ app.get('/api/stats', (req, res) => {
 const __serverFilename = fileURLToPath(import.meta.url);
 const __serverDirname = path.dirname(__serverFilename);
 
-app.get('/api/vitrine', (req, res) => {
+app.get('/api/vitrine', async (req, res) => {
   try {
     const forceReload = req.query.refresh === '1' && process.env.NODE_ENV !== 'production';
-    const payload = buildVitrinePayload({ forceReload });
+    const payload = await getVerifiedVitrinePayload({ forceReload });
     res.json(payload);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[ERROR /api/vitrine]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao carregar vitrine.' });
   }
 });
 
-app.get('/api/vitrine/audit', (req, res) => {
+app.get('/api/vitrine/products', async (req, res) => {
   try {
-    const payload = buildVitrinePayload();
+    await getVerifiedVitrinePayload();
+    const data = queryVitrineProducts({
+      store: req.query.store,
+      category: req.query.category,
+      q: req.query.q,
+      sort: req.query.sort,
+      offset: req.query.offset,
+      limit: req.query.limit,
+    });
+    res.json(data);
+  } catch (error) {
+    console.error('[ERROR /api/vitrine/products]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar produtos da vitrine.' });
+  }
+});
+
+app.get('/api/vitrine/agents', async (req, res) => {
+  try {
+    const payload = await getVerifiedVitrinePayload();
+    const storeMap = new Map(
+      (payload.catalogMeta?.stores || []).map((s) => [s.name, s.count])
+    );
+    res.json(getBrandAgentsStatus({ storeCountsMap: storeMap }));
+  } catch (error) {
+    console.error('[ERROR /api/vitrine/agents]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao consultar agentes.' });
+  }
+});
+
+app.post('/api/vitrine/agents/:brandId/run', async (req, res) => {
+  try {
+    const out = await runSingleBrandAgent(req.params.brandId, {
+      force: false,
+      onUpdated: () => clearVitrineCache(),
+    });
+    if (!out.ok) return res.status(404).json(out);
+    const payload = await getVerifiedVitrinePayload();
+    res.json({
+      ...out,
+      totalProducts: payload.catalogMeta?.totalProducts || 0,
+      liveDealsCount: payload.liveDeals?.totalProducts || 0,
+      updatedAt: payload.updatedAt,
+    });
+  } catch (error) {
+    console.error('[ERROR /api/vitrine/agents/:brandId/run]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao acionar agente.' });
+  }
+});
+
+app.post('/api/vitrine/refresh', async (req, res) => {
+  try {
+    const sweep = await runAllBrandAgents({
+      force: false,
+      onUpdated: () => clearVitrineCache(),
+    });
+    const payload = await getVerifiedVitrinePayload();
+    res.json({
+      ok: true,
+      sweep,
+      updatedAt: payload.updatedAt,
+      freshness: payload.freshness,
+      totalProducts: payload.catalogMeta?.totalProducts || 0,
+      liveDealsCount: payload.liveDeals?.totalProducts || 0,
+    });
+  } catch (error) {
+    console.error('[ERROR /api/vitrine/refresh]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao atualizar vitrine.' });
+  }
+});
+
+app.get('/api/vitrine/audit', async (req, res) => {
+  try {
+    const payload = await getVerifiedVitrinePayload();
     res.json({
       ok: payload.linkAudit.invalidDropped === 0,
       updatedAt: payload.updatedAt,
       linkAudit: payload.linkAudit,
+      imageAudit: payload.imageAudit,
+      freshness: payload.freshness,
+      catalogMeta: {
+        totalProducts: payload.catalogMeta?.totalProducts || 0,
+        totalTerabyte: payload.catalogMeta?.totalTerabyte || 0,
+        totalAwin: payload.catalogMeta?.totalAwin || 0,
+        totalLive: payload.catalogMeta?.totalLive || 0,
+        storesCount: payload.catalogMeta?.stores?.length || 0,
+      },
       counts: {
         partnerStores: payload.partnerStores.length,
         terabyte: payload.terabyte.totalProducts,
         awinDeals: payload.awinDeals.totalProducts,
+        liveDeals: payload.liveDeals?.totalProducts || 0,
+        fullCatalog: payload.catalogMeta?.totalProducts || 0,
         coupons: payload.coupons.totalCoupons,
         shopeeCategories: payload.shopeeCategories.totalCategories,
       },
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('[ERROR /api/vitrine/audit]:', error.message);
+    res.status(500).json({ error: 'Erro interno ao executar auditoria.' });
   }
 });
 
@@ -559,5 +670,22 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, () => {
   console.log(`PreçoSmart Online rodando na porta ${PORT}`);
+  verifyAwinVitrineImages().catch((err) => {
+    console.warn('Falha no warm-up de verificação de imagens AWIN:', err.message);
+  });
+  const liveIntervalMs = Math.max(
+    5 * 60 * 1000,
+    (parseInt(process.env.VITRINE_LIVE_INTERVAL_MINUTES || '12', 10) || 12) * 60 * 1000
+  );
+  startBrandAgentsFleet({
+    intervalMs: liveIntervalMs,
+    initialDelayMs: 20 * 1000,
+    onUpdated: () => clearVitrineCache(),
+  });
+  // Revalidação periódica de saúde de imagens AWIN (a cada 60 min)
+  const imgTimer = setInterval(() => {
+    verifyAwinVitrineImages().catch(() => null);
+  }, 60 * 60 * 1000);
+  if (typeof imgTimer.unref === 'function') imgTimer.unref();
 });
 
