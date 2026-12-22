@@ -69,6 +69,7 @@ Desktop.ini
 # Build outputs
 frontend/dist/
 frontend/build/
+frontend/public/data/
 dist/
 build/
 .vite/

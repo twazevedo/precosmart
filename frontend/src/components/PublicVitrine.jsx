@@ -7,6 +7,7 @@ import ActiveCouponsSection from './vitrine/ActiveCouponsSection';
 import ShopeeDepartmentsSection from './vitrine/ShopeeDepartmentsSection';
 import MultiStoreCatalogSection from './vitrine/MultiStoreCatalogSection';
 import ComplianceFooter from './vitrine/ComplianceFooter';
+import { fetchVitrinePayload } from '../utils/vitrineClient';
 
 const AUTO_POLL_MS = 3 * 60 * 1000; // Atualiza as ofertas silenciosamente a cada 3 minutos
 
@@ -26,14 +27,12 @@ export default function PublicVitrine({ onShowToast }) {
     try {
       if (!silent) setLoading(true);
       setError(null);
-      const res = await fetch('/api/vitrine');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
+      const json = await fetchVitrinePayload();
       setData(json);
       lastFetchedRef.current = Date.now();
     } catch {
       if (!silent) {
-        setError('Não foi possível carregar as ofertas agora. Verifique se o servidor está ativo.');
+        setError('Não foi possível carregar as ofertas agora. Tente atualizar a página.');
       }
     } finally {
       if (!silent) setLoading(false);

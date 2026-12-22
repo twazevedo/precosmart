@@ -6,10 +6,11 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "postinstall": "npm --prefix whatsapp-bot install",
+    "postinstall": "node -e \"if(!process.env.CF_PAGES){require('child_process').execSync('npm --prefix whatsapp-bot install',{stdio:'inherit'})}\"",
     "build": "npm --prefix whatsapp-bot install",
     "start": "npm --prefix whatsapp-bot start",
     "start:backend": "node backend/src/server.js",
+    "build:pages": "npm --prefix backend ci --omit=dev && node backend/scripts/export_static_vitrine.mjs && npm --prefix frontend ci && npm --prefix frontend run build",
     "dev": "node --watch backend/src/server.js",
     "bot": "npm --prefix whatsapp-bot start"
   },

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
+import { fetchCatalogPage } from '../../utils/vitrineClient';
 
 /**
  * Card de produto estilo loja moderna (clean):
@@ -135,26 +136,22 @@ export default function MultiStoreCatalogSection({
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  // Busca inicial / ao trocar filtros no catálogo completo paginado (/api/vitrine/products)
+  // Busca inicial / ao trocar filtros (API backend ou fallback estático Cloudflare Pages)
   useEffect(() => {
     const ctrl = new AbortController();
-    const params = new URLSearchParams({
-      store: storeFilter,
-      category: categoryFilter,
-      q: debouncedSearch,
-      sort: sortBy,
-      offset: '0',
-      limit: String(SITE_CONFIG.catalog.initialPageSize),
-    });
 
     const loadFirstPage = async () => {
       setLoadingPage(true);
       try {
-        const res = await fetch(`/api/vitrine/products?${params.toString()}`, {
+        const json = await fetchCatalogPage({
+          store: storeFilter,
+          category: categoryFilter,
+          q: debouncedSearch,
+          sort: sortBy,
+          offset: 0,
+          limit: SITE_CONFIG.catalog.initialPageSize,
           signal: ctrl.signal,
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
         setServerItems(Array.isArray(json.items) ? json.items : []);
         setServerTotal(Number(json.total) || 0);
         setServerHasMore(Boolean(json.hasMore));
@@ -177,17 +174,14 @@ export default function MultiStoreCatalogSection({
     if (loadingMore || !serverItems) return;
     setLoadingMore(true);
     try {
-      const params = new URLSearchParams({
+      const json = await fetchCatalogPage({
         store: storeFilter,
         category: categoryFilter,
         q: debouncedSearch,
         sort: sortBy,
-        offset: String(serverItems.length),
-        limit: String(SITE_CONFIG.catalog.pageStep),
+        offset: serverItems.length,
+        limit: SITE_CONFIG.catalog.pageStep,
       });
-      const res = await fetch(`/api/vitrine/products?${params.toString()}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
       const extra = Array.isArray(json.items) ? json.items : [];
       setServerItems((prev) => {
         const seen = new Set((prev || []).map((p) => p.id));
