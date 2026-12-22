@@ -217,6 +217,7 @@ export function createAdminAuthMiddleware(env = process.env) {
 }
 
 export function buildHelmetConfig(env = process.env) {
+  const enableHttps = env.NODE_ENV === 'production' && env.ENABLE_HTTPS !== 'false';
   return {
     contentSecurityPolicy: {
       directives: {
@@ -235,14 +236,13 @@ export function buildHelmetConfig(env = process.env) {
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
-        upgradeInsecureRequests: env.NODE_ENV === 'production' ? [] : null,
+        upgradeInsecureRequests: enableHttps ? [] : null,
       },
     },
     crossOriginEmbedderPolicy: false,
     crossOriginResourcePolicy: { policy: 'same-origin' },
-    hsts:
-      env.NODE_ENV === 'production'
-        ? { maxAge: 31536000, includeSubDomains: true, preload: false }
-        : false,
+    hsts: enableHttps
+      ? { maxAge: 31536000, includeSubDomains: true, preload: false }
+      : false,
   };
 }

@@ -159,6 +159,7 @@ module.exports = {
       script: 'src/server.js',
       env: {
         NODE_ENV: 'production',
+        ENABLE_HTTPS: 'false', // Troque para 'true' quando ativar dominio + HTTPS (Cloudflare)
         PORT: '${SITE_PORT}',
         TZ: 'America/Sao_Paulo',
         SITE_ALLOWED_COUNTRIES: 'BR',
@@ -222,12 +223,19 @@ $SUDO nginx -t
 $SUDO systemctl enable nginx
 $SUDO systemctl restart nginx
 
-# 7. Firewall UFW (apenas SSH 22, HTTP 80, HTTPS 443 — porta 10000 do bot 100% privada!)
-echo "[7/7] Configurando firewall UFW..."
+# 7. Firewall UFW + regra iptables da imagem Ubuntu Oracle Cloud (apenas SSH 22, HTTP 80, HTTPS 443)
+echo "[7/7] Configurando firewall UFW e iptables da Oracle Cloud..."
 $SUDO ufw allow OpenSSH >/dev/null 2>&1 || $SUDO ufw allow 22/tcp
 $SUDO ufw allow 80/tcp
 $SUDO ufw allow 443/tcp
 $SUDO ufw --force enable
+if command -v iptables >/dev/null 2>&1; then
+  $SUDO iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || $SUDO iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT
+  $SUDO iptables -C INPUT -p tcp --dport 443 -j ACCEPT 2>/dev/null || $SUDO iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT
+  if command -v netfilter-persistent >/dev/null 2>&1; then
+    $SUDO netfilter-persistent save >/dev/null 2>&1 || true
+  fi
+fi
 
 cd "$APP_DIR"
 pm2 delete precosmart-site precosmart-bot >/dev/null 2>&1 || true
