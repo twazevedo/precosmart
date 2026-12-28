@@ -39,6 +39,14 @@ const DEFAULT_SEED_MEMORY = {
   historico_execucoes: []
 };
 
+function buildBioAndDisclosureBlock(ctx) {
+  return [
+    `🔗 LINK DO PRODUTO NA BIO: ${ctx.siteDisplay} (acesse a oferta oficial e entre grátis no Grupo VIP do WhatsApp!)`,
+    ``,
+    `📢 Transparência: sou afiliado oficial das lojas parceiras (posso receber comissão por compras feitas pelos links da bio, sem nenhum custo extra pra você). Preços e estoque pertencem à loja e podem mudar sem aviso.`
+  ];
+}
+
 /**
  * Catálogo de estratégias orgânicas (sem link na 1ª linha, foco em alcance, salvamento e comentário).
  * Cada método possui variações controladas para evoluir sem congelar no mesmo texto.
@@ -69,11 +77,9 @@ const METHOD_CATALOG = [
         `🏪 Loja oficial: ${ctx.store}`,
         ``,
         `💬 ${variacao.cta}`,
-        `📌 A curadoria completa fica organizada no link da bio (${ctx.siteDisplay}) e no Grupo VIP.`,
+        ...buildBioAndDisclosureBlock(ctx),
         ``,
-        `⚠️ Preço dinâmico sujeito a alteração na loja oficial. Curadoria independente com links de afiliado.`,
-        ``,
-        `#economia #comparativodeprecos #achadinhos #ofertasreais #precosmart`
+        `#economia #comparativodeprecos #achadinhos #ofertasreais #precosmart #publi #afiliado`
       ].filter((l) => l !== null).join('\n');
     }
   },
@@ -97,11 +103,9 @@ const METHOD_CATALOG = [
         ctx.coupon ? `🎟️ Código ativo na loja: ${ctx.coupon}` : null,
         ``,
         `💬 ${variacao.cta}`,
-        `🔎 Quem quiser conferir direto na loja oficial, deixamos tudo separado por categoria na bio (${ctx.siteDisplay}).`,
+        ...buildBioAndDisclosureBlock(ctx),
         ``,
-        `⚠️ Valores e estoque pertencem à loja parceira e podem mudar sem aviso. Curadoria independente de afiliados.`,
-        ``,
-        `#dicasdecompra #achadosdodia #promocoes #economizar #precosmart`
+        `#dicasdecompra #achadosdodia #promocoes #economizar #precosmart #publi #afiliado`
       ].filter((l) => l !== null).join('\n');
     }
   },
@@ -121,18 +125,18 @@ const METHOD_CATALOG = [
         ctx.oldPrice && ctx.price
           ? `💰 Preço normal: ${ctx.oldPrice} | Preço de hoje: ${ctx.price}`
           : `💰 Preço identificado: ${ctx.price || 'Em promoção'}`,
-        ctx.discountPercent >= 5 ? `🔥 Diferença de ${ctx.discountPercent}% em relação ao valor anterior` : null,
+        ctx.discountPercent >= 5
+          ? `🔥 Diferença de ${ctx.discountPercent}%${ctx.savingsStr ? ` (economia de ${ctx.savingsStr})` : ''} em relação ao valor anterior`
+          : (ctx.savingsStr ? `💸 Economia de ${ctx.savingsStr}` : null),
         ctx.coupon ? `🎟️ Ainda aceita o cupom: ${ctx.coupon}` : null,
         ``,
         `✅ Produto original direto da loja oficial (${ctx.store})`,
         `✅ Monitorado pelo radar PreçoSmart para evitar "metade do dobro"`,
         ``,
         `👇 ${variacao.cta}`,
-        `📌 Acesso rápido às ofertas verificadas e aos grupos por categoria no link da bio (${ctx.siteDisplay}).`,
+        ...buildBioAndDisclosureBlock(ctx),
         ``,
-        `⚠️ Preço dinâmico sujeito a alteração. Divulgação independente com links de afiliado.`,
-        ``,
-        `#custobeneficio #comprainteligente #ofertas #descontos #precosmart`
+        `#custobeneficio #comprainteligente #ofertas #descontos #precosmart #publi #afiliado`
       ].filter((l) => l !== null).join('\n');
     }
   },
@@ -158,11 +162,9 @@ const METHOD_CATALOG = [
         ctx.coupon ? `🎟️ Bônus: cupom ${ctx.coupon} ativo na loja` : null,
         ``,
         `📌 ${variacao.cta}`,
-        `🌐 Todas as categorias organizadas (Hardware, Moda, Casa, Beleza e Shopee) estão no link da bio (${ctx.siteDisplay}).`,
+        ...buildBioAndDisclosureBlock(ctx),
         ``,
-        `⚠️ Oferta sujeita à disponibilidade na loja parceira. Curadoria independente com links oficiais de afiliado.`,
-        ``,
-        `#comprainteligente #dica #economia #saldaodeanonovo #precosmart`
+        `#comprainteligente #dica #economia #saldaodeanonovo #precosmart #publi #afiliado`
       ].filter((l) => l !== null).join('\n');
     }
   },
@@ -186,11 +188,9 @@ const METHOD_CATALOG = [
         ctx.coupon ? `🎟️ Cupom: ${ctx.coupon}` : null,
         ``,
         `💬 ${variacao.cta}`,
-        `🔗 Os alertas completos chegam primeiro na nossa comunidade e na vitrine da bio (${ctx.siteDisplay}).`,
+        ...buildBioAndDisclosureBlock(ctx),
         ``,
-        `⚠️ Preço dinâmico da loja parceira. Curadoria independente de afiliados.`,
-        ``,
-        `#radardeprecos #promocao #desconto #achadinhos #precosmart`
+        `#radardeprecos #promocao #desconto #achadinhos #precosmart #publi #afiliado`
       ].filter((l) => l !== null).join('\n');
     }
   }

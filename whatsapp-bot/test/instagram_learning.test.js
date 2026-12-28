@@ -72,17 +72,22 @@ test('3. Tipo B (Performance) marca SATURADO_OU_FRACO, remove dos validados e sa
   assert.match(q.nova_hipotese, /curiosidade/i);
 });
 
-test('4. Build de legenda orgânica nunca coloca URL na 1ª linha e inclui economia real', () => {
-  const memPath = makeTempMemoryPath();
-  const sel = engine.selectNextInstagramMethod({ memoryPath: memPath });
-  const out = engine.buildOrganicCaptionWithMethod(sel, {
-    title: 'Tênis Nike Air Max Excee Masculino',
-    store: 'Nike Brasil',
-    price: 'R$ 349,90',
-    oldPrice: 'R$ 599,90'
-  });
-  const firstLine = out.caption.split('\n')[0];
-  assert.doesNotMatch(firstLine, /https?:\/\//i);
-  assert.match(out.caption, /250,00/);
-  assert.equal(out.discountPercent, 42);
+test('4. Build de legenda orgânica nunca coloca URL na 1ª linha, inclui economia real, link na bio e aviso explícito de afiliado', () => {
+  for (const m of engine.METHOD_CATALOG) {
+    const out = engine.buildOrganicCaptionWithMethod(
+      { method: m, variacao_obj: m.variacoes[0] },
+      {
+        title: 'Tênis Nike Air Max Excee Masculino',
+        store: 'Nike Brasil',
+        price: 'R$ 349,90',
+        oldPrice: 'R$ 599,90'
+      }
+    );
+    const firstLine = out.caption.split('\n')[0];
+    assert.doesNotMatch(firstLine, /https?:\/\//i);
+    assert.match(out.caption, /250,00/);
+    assert.match(out.caption, /LINK DO PRODUTO NA BIO/i);
+    assert.match(out.caption, /sou afiliado oficial/i);
+    assert.equal(out.discountPercent, 42);
+  }
 });
