@@ -134,8 +134,13 @@ class SessionLock {
 
     const alive = this.isProcessAlive(existing.pid);
     const validBot = alive && this.isBotProcess(existing.pid);
+    const heartbeatAge = Date.now() - (existing.heartbeat || 0);
+    // Em containers Docker/Pterodactyl, cada restart gera novo hostname e costuma reutilizar o mesmo PID (ex.: PID 48)
+    const isContainerPidReuse =
+      existing.pid === process.pid &&
+      ((existing.hostname && existing.hostname !== os.hostname()) || heartbeatAge > this.staleTimeoutMs);
 
-    if (!alive || !validBot) {
+    if (!alive || !validBot || isContainerPidReuse) {
       try {
         fs.unlinkSync(this.lockPath);
         fs.writeFileSync(this.lockPath, content, { flag: 'wx' });
@@ -145,14 +150,15 @@ class SessionLock {
         return {
           success: true,
           reclaimed: true,
-          reason: `Lock obsoleto recuperado (PID anterior ${existing.pid} não existe mais)`,
+          reason: isContainerPidReuse
+            ? `Lock obsoleto de container anterior recuperado (PID reutilizado ${existing.pid})`
+            : `Lock obsoleto recuperado (PID anterior ${existing.pid} não existe mais)`,
         };
       } catch (reclaimErr) {
         return { success: false, reason: 'Falha concorrente na recuperação de lock obsoleto' };
       }
     }
 
-    const heartbeatAge = Date.now() - (existing.heartbeat || 0);
     if (heartbeatAge > this.staleTimeoutMs) {
       return {
         success: false,

@@ -85,10 +85,18 @@ function parseHHMM(str, fallbackMinutes) {
   return h * 60 + min;
 }
 
+function getEffectiveTimezone(env = process.env) {
+  const explicit = String(env.BOT_TIMEZONE || '').trim();
+  if (explicit) return explicit;
+  const envTz = String(env.TZ || '').trim();
+  if (envTz && !/^(?:etc\/utc|utc|gmt|etc\/gmt)$/i.test(envTz)) return envTz;
+  return loadSchedulesConfig().timezone || 'America/Sao_Paulo';
+}
+
 function isWithinQuietHours(nowDate = new Date(), env = process.env) {
   if (!isNightModeEnabled(env)) return false;
   const cfg = loadSchedulesConfig();
-  const tz = env.TZ || cfg.timezone || 'America/Sao_Paulo';
+  const tz = getEffectiveTimezone(env);
   const startStr = env.NIGHT_MODE_START || cfg.nightMode.start || '23:30';
   const endStr = env.NIGHT_MODE_END || cfg.nightMode.end || '07:30';
   const startMin = parseHHMM(startStr, 23 * 60 + 30);
@@ -163,7 +171,7 @@ function getActivePromoEvent(nowDate = new Date(), env = process.env) {
     return { active: true, id: '12.12', tag: '12.12', badge: '🔥 ESPECIAL 12.12', minDiscountBoost: 25 };
   }
 
-  const tz = env.TZ || 'America/Sao_Paulo';
+  const tz = getEffectiveTimezone(env);
   let day = nowDate.getDate();
   let month = nowDate.getMonth() + 1;
   try {
@@ -191,6 +199,7 @@ function getActivePromoEvent(nowDate = new Date(), env = process.env) {
 module.exports = {
   loadStoresConfig,
   loadSchedulesConfig,
+  getEffectiveTimezone,
   isNightModeEnabled,
   isWithinQuietHours,
   getAntiFloodConfig,

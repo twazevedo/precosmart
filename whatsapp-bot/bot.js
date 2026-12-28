@@ -142,7 +142,7 @@ const SessionLock = require('./sessionLock');
 const { LRUCache } = require('./lruCache');
 const DispatchQueue = require('./dispatchQueue');
 const { defaultDedupStore } = require('./dedupStore');
-const { loadSchedulesConfig, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
+const { loadSchedulesConfig, getEffectiveTimezone, isWithinQuietHours, getAntiFloodConfig } = require('./configLoader');
 const { standardizeWhatsAppImage, extractDiscountFromText, isFlashBugOffer } = require('./imageStandardizer');
 const { buildShopeeCategoriesShowcaseMessage, getAllShopeeCategories } = require('./shopeeCategories');
 const { searchMultiStoreOffers, formatInstantSearchReply, checkSearchCooldown } = require('./instantSearch');
@@ -220,7 +220,7 @@ try {
 }
 
 // ── Configurações Principais ─────────────────────────────────────────────────
-const PORT              = Number(process.env.PORT || 3002);
+const PORT              = Number(process.env.SERVER_PORT || process.env.PORT || 3002);
 const TARGET_GROUP      = process.env.WA_GROUP_NAME || 'PreçoSmart | Ofertas & Achadinhos 🔥';
 const SESSION_DIR       = process.env.RENDER_DISK_MOUNT_PATH
                             ? path.join(process.env.RENDER_DISK_MOUNT_PATH)
@@ -237,6 +237,7 @@ let isShuttingDown        = false;
 let isAutoPilotActive     = process.env.AUTO_PILOT_ENABLED !== 'false';
 let waSocket              = null;
 let qrCodeDataUrl         = null;
+let qrOneTimeToken        = null;
 let isConnected           = false;
 let groupJid              = null;
 let instagramWebhookUrl   = process.env.INSTAGRAM_WEBHOOK_URL || null;
@@ -1090,6 +1091,18 @@ app.get('/api/category-agents', requireApiAuth, (req, res) => {
   });
 });
 
+app.post('/api/test-categories', requireApiAuth, async (req, res) => {
+  try {
+    if (!isConnected || !waSocket) {
+      return res.status(503).json({ ok: false, error: 'WhatsApp ainda não está conectado.' });
+    }
+    const summary = await dispatchTestOfferPerCategory();
+    return res.json({ ok: true, summary });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.post('/api/crawler/run', requireApiAuth, async (req, res) => {
   try {
     const deals = await fetchCuratedDeals();
@@ -1279,6 +1292,23 @@ app.get('/api/qr', requireApiAuth, (req, res) => {
   if (isConnected)    return res.json({ status: 'connected', qr: null });
   if (!qrCodeDataUrl) return res.json({ status: 'waiting',   qr: null });
   res.json({ status: 'qr_ready', qr: qrCodeDataUrl });
+});
+
+app.get('/qr-connect/:token', (req, res) => {
+  const provided = String(req.params.token || '');
+  if (!qrOneTimeToken || provided.length !== qrOneTimeToken.length) {
+    return res.status(404).send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>Link de pareamento expirado ou já conectado.</h2></body>');
+  }
+  const ok = crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(qrOneTimeToken));
+  if (!ok) return res.status(404).send('Not found');
+  if (isConnected) {
+    qrOneTimeToken = null;
+    return res.send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0f172a;color:#10b981"><h1>✅ WhatsApp conectado com sucesso!</h1><p style="color:#e2e8f0">Pode fechar esta janela e desligar o PC.</p></body>');
+  }
+  if (!qrCodeDataUrl) {
+    return res.send('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3"><body style="font-family:sans-serif;text-align:center;padding:40px;background:#0f172a;color:#fff"><h3>Gerando novo QR Code...</h3></body>');
+  }
+  return res.send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>Conectar WhatsApp — PreçoSmart</title></head><body style="margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;padding:24px"><div style="background:#fff;padding:20px;border-radius:18px;box-shadow:0 12px 32px rgba(0,0,0,.4)"><img src="${qrCodeDataUrl}" width="240" height="240" alt="QR Code WhatsApp" style="display:block;width:240px;height:240px;image-rendering:pixelated"></div><h2 style="margin:18px 0 6px;font-size:18px">Escaneie com o WhatsApp</h2><p style="margin:0;color:#94a3b8;font-size:13px">Aparelhos conectados → Conectar um aparelho (atualiza sozinho a cada 5s)</p></body></html>`);
 });
 
 app.get('/qr', requireApiAuth, (req, res) => {
@@ -2714,7 +2744,7 @@ function setupCronJobs() {
   cronJobsInitialized = true;
 
   const cfg = loadSchedulesConfig();
-  const tz = process.env.TZ || cfg.timezone || 'America/Sao_Paulo';
+  const tz = getEffectiveTimezone(process.env);
   const crons = cfg.dailyCrons || {};
   const addCron = (expr, fn) => {
     if (!expr || !cron.validate(expr)) return;
@@ -3903,6 +3933,16 @@ async function handleIncomingMessage(sock, msg) {
       } catch (_) {}
       return;
     }
+    if (/^\/testar[-_]?categorias(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: '🧪 Disparando 1 oferta verificada em cada um dos 5 grupos de categoria...' }, { quoted: msg });
+        const summary = await dispatchTestOfferPerCategory();
+        await sock.sendMessage(remoteJid, { text: summary }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro no teste das categorias: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
     if (/^\/kit(?:\s|$)/i.test(text)) {
       try {
         const argStr = text.replace(/^\/kit\b/i, '').trim();
@@ -4239,13 +4279,19 @@ async function connectWhatsApp() {
     if (isShuttingDown) return;
 
     if (qr) {
-      qrCodeDataUrl = await QRCode.toDataURL(qr);
+      qrCodeDataUrl = await QRCode.toDataURL(qr, {
+        width: 240,
+        margin: 4,
+        color: { dark: '#000000', light: '#FFFFFF' }
+      });
+      if (!qrOneTimeToken) qrOneTimeToken = crypto.randomBytes(16).toString('hex');
       isConnected = false;
-      logEntry('QR', `Novo QR Code gerado! Acesse http://localhost:${PORT}/qr para escanear.`);
+      const qrPath = `/qr-connect/${qrOneTimeToken}`;
+      logEntry('QR', `Novo QR Code 240x240 gerado! Link direto temporario (porta ${PORT}): ${qrPath}`);
       notifyAdmin('QR_READY', 'Novo QR Code gerado! Acesse o painel para escanear.').catch(() => {});
       try {
-        const terminalQr = await QRCode.toString(qr, { type: 'terminal', small: true });
-        console.log('\n📲 ESCANEIE O QR CODE ABAIXO COM SEU WHATSAPP (Aparelhos Conectados):\n');
+        const terminalQr = await QRCode.toString(qr, { type: 'terminal', small: true, margin: 2 });
+        console.log(`\n📲 QR CODE LIMPO (240x240 fundo branco): http://51.75.118.165:${PORT}${qrPath}`);
         console.log(terminalQr);
       } catch (_) {}
     }
@@ -4253,6 +4299,7 @@ async function connectWhatsApp() {
     if (connection === 'open') {
       isConnected = true;
       qrCodeDataUrl = null;
+      qrOneTimeToken = null;
       reconnectAttempts = 0;
       logEntry('CONNECTED', 'WhatsApp conectado com sucesso!');
       await findGroupJid(sock);
@@ -4425,6 +4472,7 @@ async function gracefulShutdown(reason, exitCode = 0) {
   if (awinSyncLoopTimer) { clearTimeout(awinSyncLoopTimer); awinSyncLoopTimer = null; }
   if (holidayTestTimer) { clearTimeout(holidayTestTimer); holidayTestTimer = null; }
   if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+  if (cmdTriggerTimer) { clearInterval(cmdTriggerTimer); cmdTriggerTimer = null; }
   for (const task of scheduledCronTasks) {
     try { task.stop(); } catch (_) {}
   }
@@ -4473,9 +4521,162 @@ process.on('unhandledRejection', (reason) => {
   try { logEntry('WARN', `unhandledRejection: ${reason?.message || reason}`); } catch (_) {}
 });
 
+let categoryTestInFlight = false;
+
+async function pickVerifiedTestDealForCategory(categoryId) {
+  const tryGetters = async (fns) => {
+    for (const fn of fns) {
+      try {
+        const d = await fn();
+        if (d && (d.text || d.formattedText)) {
+          const text = d.text || d.formattedText;
+          const check = validateOfferBeforeDispatch({ ...d, text });
+          if (check.valid) return { ...d, text };
+        }
+      } catch (_) {}
+    }
+    return null;
+  };
+
+  if (categoryId === 'moda_calcados') {
+    return tryGetters([getSpecificNikeDeal, getSpecificMizunoDeal, getSpecificPumaDeal, getSpecificOlympikusDeal, getSpecificCeaDeal, getSpecificHavaianasDeal]);
+  }
+  if (categoryId === 'hardware_gamer') {
+    return tryGetters([() => getSpecificTerabyteDeal(), getSpecificKabumDeal]);
+  }
+  if (categoryId === 'casa_eletro') {
+    return tryGetters([
+      getSpecificStanleyDeal,
+      getSpecificLGDeal,
+      getSpecificNinjaDeal,
+      () => {
+        const mag = getNextMagaluProduct();
+        if (!mag || !mag.quotes?.length) return null;
+        return { id: mag.id, store: mag.quotes[0].store, title: mag.title, text: buildOfferMessage(mag), imageUrl: mag.imageUrl, url: mag.quotes[0].url };
+      }
+    ]);
+  }
+  if (categoryId === 'beleza_cuidados') {
+    return tryGetters([
+      getSpecificVenancioDeal,
+      () => {
+        const botProd = (PRODUCTS || []).find((p) => /botic|eudora|beleza|perfum/i.test(`${p.title} ${p.quotes?.[0]?.store || ''}`));
+        if (!botProd) return null;
+        return { id: botProd.id, store: botProd.quotes?.[0]?.store || 'O Boticário', title: botProd.title, text: buildOfferMessage(botProd), imageUrl: botProd.imageUrl, url: botProd.quotes?.[0]?.url };
+      }
+    ]);
+  }
+  if (categoryId === 'shopee_cupons') {
+    return tryGetters([
+      getSpecificShopeeDeal,
+      () => {
+        const p = getNextShopeeProduct();
+        if (!p) return null;
+        return { id: p.id, store: 'Shopee Oficial', title: p.title, text: buildOfferMessage(p), imageUrl: p.imageUrl, url: p.directAffiliateUrl || p.quotes?.[0]?.url };
+      }
+    ]);
+  }
+  return null;
+}
+
+async function dispatchTestOfferPerCategory() {
+  if (categoryTestInFlight) return '⚠️ Teste de categorias já está em andamento.';
+  if (!isConnected || !waSocket) return '⚠️ WhatsApp ainda não está conectado.';
+  categoryTestInFlight = true;
+  const results = [];
+  try {
+    const cfg = defaultCategoryCoordinator.getConfig();
+    const agents = cfg.categoryAgents.filter((a) => a.enabled && a.jid);
+    logEntry('TEST_CATS', `🧪 Iniciando disparo de teste: 1 oferta em cada uma das ${agents.length} categorias...`);
+    for (let i = 0; i < agents.length; i++) {
+      const ag = agents[i];
+      if (i > 0) await new Promise((r) => setTimeout(r, 4000));
+      const deal = await pickVerifiedTestDealForCategory(ag.id);
+      if (!deal) {
+        logEntry('TEST_CATS', `⚠️ [${ag.name}] Nenhuma oferta qualificada encontrada.`);
+        results.push(`⚠️ *${ag.name}:* sem oferta disponível`);
+        continue;
+      }
+      const res = await executeQueuedDelivery({
+        id: `test_${ag.id}_${Date.now()}`,
+        type: deal.imageUrl ? 'image' : 'text',
+        imageUrl: deal.imageUrl || null,
+        text: deal.text,
+        title: deal.title,
+        store: deal.store || ag.name,
+        url: deal.url || '',
+        targetJids: [ag.jid],
+        communityCategory: ag.id,
+        source: 'TEST_CATEGORY',
+        force: true,
+        skipDedup: true
+      });
+      if (res && res.delivered > 0) {
+        logEntry('TEST_CATS', `✅ [${ag.name}] Entregue: ${deal.title} (${deal.store || ''})`);
+        results.push(`✅ *${ag.name}:* ${deal.title}`);
+      } else {
+        logEntry('TEST_CATS', `❌ [${ag.name}] Falhou (${res?.reason || 'erro'})`);
+        results.push(`❌ *${ag.name}:* falhou (${res?.reason || 'erro'})`);
+      }
+    }
+    const summary = `🧪 *TESTE DAS 5 CATEGORIAS CONCLUÍDO:*\n\n${results.join('\n')}`;
+    logEntry('TEST_CATS', `🏁 Fim do teste das categorias (${results.filter((r) => r.startsWith('✅')).length}/${agents.length} entregues).`);
+    return summary;
+  } finally {
+    categoryTestInFlight = false;
+  }
+}
+
+let cmdTriggerTimer = null;
+const CMD_TRIGGER_PATH = path.join(__dirname, 'logs', 'cmd.trigger');
+
+function executeConsoleCommand(rawCmd) {
+  const cmd = String(rawCmd || '').trim().toLowerCase();
+  if (!cmd) return;
+  if (cmd === 'testar-categorias' || cmd === '/testarcategorias' || cmd === '/testar-categorias') {
+    dispatchTestOfferPerCategory().catch((err) => logEntry('ERROR', `Erro no teste console: ${err.message}`));
+  } else if (cmd === 'status') {
+    logEntry('STATUS', `connected=${isConnected} queue=${dispatchQueue.length} catAgents=${defaultCategoryCoordinator.getStatus().activeCategoryAgents}`);
+  }
+}
+
+function attachConsoleCommands() {
+  if (process.stdin && typeof process.stdin.on === 'function') {
+    try {
+      process.stdin.setEncoding('utf8');
+      if (typeof process.stdin.resume === 'function') process.stdin.resume();
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += String(chunk || '');
+        const lines = buf.split(/\r\n|\n|\r/);
+        buf = lines.pop() || '';
+        for (const raw of lines) executeConsoleCommand(raw);
+      });
+    } catch (_) {}
+  }
+
+  // Fallback imune a TTY/wrapper de containers Docker/Pterodactyl: arquivo one-shot logs/cmd.trigger
+  if (!cmdTriggerTimer) {
+    cmdTriggerTimer = setInterval(() => {
+      if (isShuttingDown || !isConnected || !waSocket) return;
+      try {
+        if (!fs.existsSync(CMD_TRIGGER_PATH)) return;
+        const raw = fs.readFileSync(CMD_TRIGGER_PATH, 'utf8').trim();
+        try { fs.unlinkSync(CMD_TRIGGER_PATH); } catch (_) {}
+        if (!raw) return;
+        for (const line of raw.split(/\r\n|\n|\r/)) {
+          executeConsoleCommand(line);
+        }
+      } catch (_) {}
+    }, 3000);
+    if (typeof cmdTriggerTimer.unref === 'function') cmdTriggerTimer.unref();
+  }
+}
+
 // ── Bootstrap Seguro: 1) Lock Exclusivo -> 2) Estado -> 3) HTTP -> 4) Baileys ─
 async function bootstrap() {
   logEntry('BOOT', '🚀 PreçoSmart WhatsApp Bot v3.0 iniciando...');
+  attachConsoleCommands();
 
   // 1. Adquire trava exclusiva ANTES de abrir porta HTTP, loops ou Baileys!
   globalSessionLock = new SessionLock({
