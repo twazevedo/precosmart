@@ -2642,6 +2642,16 @@ app.post('/api/set-instagram-webhook', requireApiAuth, (req, res) => {
   res.status(400).json({ error: 'URL do webhook ausente ou inválida' });
 });
 
+app.post('/api/instagram/post-now', requireApiAuth, async (req, res) => {
+  try {
+    const out = await sendInstagramAutoPost('MANUAL_API');
+    if (!out.ok) return res.status(400).json(out);
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.get('/api/auth-debug', requireApiAuth, async (req, res) => {
   const client = getMongoClient();
   if (!client) return res.json({ storage: 'local', isConnected });
@@ -2956,6 +2966,19 @@ function setupCronJobs() {
       logEntry('WARN', `Erro no cron Kit Terabyte 18h30: ${err.message}`);
     }
   });
+
+  // 10:30, 15:30 e 20:30 — Postagem Automática no Instagram (@precos.smart via Make Webhook)
+  const scheduleInstagramSlot = (label) => async () => {
+    if (!isAutoPilotActive || isNightQuietHours() || !instagramWebhookUrl) return;
+    try {
+      await sendInstagramAutoPost(`CRON_INSTAGRAM_${label}`);
+    } catch (err) {
+      logEntry('WARN', `Erro no cron Instagram ${label}: ${err.message}`);
+    }
+  };
+  addCron(crons.instagramAuto10h30 || '30 10 * * *', scheduleInstagramSlot('10h30'));
+  addCron(crons.instagramAuto15h30 || '30 15 * * *', scheduleInstagramSlot('15h30'));
+  addCron(crons.instagramAuto20h30 || '30 20 * * *', scheduleInstagramSlot('20h30'));
 
   // 19:30 — Lazer / Casa
   addCron(crons.eveningLeisure || '30 19 * * *', () => {
@@ -3979,6 +4002,19 @@ async function handleIncomingMessage(sock, msg) {
       }
       return;
     }
+    if (/^\/postar[-_]?insta(?:gram)?(?:\s|$)/i.test(text)) {
+      try {
+        const resInsta = await sendInstagramAutoPost('ADMIN_CMD_INSTA');
+        await sock.sendMessage(remoteJid, {
+          text: resInsta.ok
+            ? `📸 *Oferta enviada para o Instagram (@precos.smart) via Make!*\n\n🛒 ${resInsta.title}\n🏪 ${resInsta.store}\n💥 ${resInsta.price || 'Em oferta'}`
+            : `⚠️ Não foi possível enviar ao Instagram agora (${resInsta.reason || 'erro'}).`
+        }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao postar no Instagram: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
     if (/^\/kit(?:\s|$)/i.test(text)) {
       try {
         const argStr = text.replace(/^\/kit\b/i, '').trim();
@@ -4698,6 +4734,159 @@ async function exportCommunityInviteLinks() {
   return out;
 }
 
+let instagramPostInFlight = false;
+
+async function isInstagramCompatibleImage(url) {
+  const s = String(url || '').trim();
+  if (!s || !/^https:\/\//i.test(s)) return false;
+  if (/\.webp(?:\?|$)/i.test(s)) return false;
+  if (/terabyteshop\.com/i.test(s)) return false; // Cláusula 8.7: sem requisições automatizadas na Terabyte
+  if (!isSafePublicUrl(s)) return false;
+  try {
+    const res = await axios.head(s, {
+      timeout: 5000,
+      maxRedirects: 3,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)' },
+      validateStatus: (st) => st >= 200 && st < 400
+    });
+    const ct = String(res.headers['content-type'] || '').toLowerCase();
+    return ct.includes('image/jpeg') || ct.includes('image/jpg') || ct.includes('image/png');
+  } catch (_) {
+    try {
+      const res = await axios.get(s, {
+        timeout: 5000,
+        maxRedirects: 3,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)', Range: 'bytes=0-32' },
+        responseType: 'arraybuffer',
+        validateStatus: (st) => st >= 200 && st < 300
+      });
+      const ct = String(res.headers['content-type'] || '').toLowerCase();
+      return ct.includes('image/jpeg') || ct.includes('image/jpg') || ct.includes('image/png');
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+function buildInstagramAutoCaption(deal) {
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
+  const title = String(deal.title || 'Oferta Especial PreçoSmart').trim();
+  const store = String(deal.store || 'Loja Parceira Oficial').trim();
+  const textRaw = String(deal.text || deal.formattedText || '');
+  const priceMatch = textRaw.match(/POR(?:\s+APENAS)?:\s*\*?(R\$\s*[\d.,]+)|POR\s+\*?(R\$\s*[\d.,]+)/i);
+  const oldMatch = textRaw.match(/De\s+~?(R\$\s*[\d.,]+)~/i);
+  const discMatch = textRaw.match(/-\s*(\d{1,2})%\s*OFF/i);
+  const couponMatch = textRaw.match(/Cupom:\*?\s*`([^`]+)`/i);
+
+  const priceStr = deal.price || (priceMatch ? (priceMatch[1] || priceMatch[2]) : '');
+  const oldStr = deal.oldPrice || (oldMatch ? oldMatch[1] : '');
+  const discStr = deal.discountPercent || (discMatch ? Number(discMatch[1]) : 0);
+  const couponStr = deal.coupon || (couponMatch ? couponMatch[1] : '');
+
+  const lines = [
+    `🔥 ACHADO VERIFICADO DO DIA • PREÇOSMART! ⚡`,
+    ``,
+    `🛒 ${title}`,
+    `🏪 Loja oficial: ${store}`
+  ];
+
+  if (oldStr && priceStr) {
+    lines.push(`📉 De ${oldStr} → POR ${priceStr}${discStr >= 5 ? ` (-${discStr}% OFF!)` : ''}`);
+  } else if (priceStr) {
+    lines.push(`💥 POR APENAS ${priceStr}`);
+  }
+  if (couponStr) {
+    lines.push(`🎟️ Cupom ativo: ${couponStr}`);
+  }
+
+  lines.push(``);
+  lines.push(`👇 QUER PEGAR ESSE DESCONTO AGORA?`);
+  lines.push(`🔗 Toque no LINK DA BIO (${siteUrl.replace(/^https?:\/\//, '')}) para ir direto na oferta e entrar grátis no Grupo VIP do WhatsApp!`);
+  lines.push(``);
+  lines.push(`⚠️ Preço dinâmico sujeito a alteração na loja oficial. Curadoria independente com links de afiliado.`);
+  lines.push(``);
+  lines.push(`#promocao #ofertas #desconto #achadinhos #precosmart #cupom #comprasonline #economia`);
+
+  return {
+    caption: lines.join('\n'),
+    price: priceStr || '',
+    oldPrice: oldStr || '',
+    discountPercent: Number(discStr) || 0
+  };
+}
+
+async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
+  if (instagramPostInFlight) return { ok: false, reason: 'already_in_flight' };
+  if (!instagramWebhookUrl || !isSafePublicUrl(instagramWebhookUrl)) {
+    return { ok: false, reason: 'webhook_not_configured' };
+  }
+  instagramPostInFlight = true;
+  try {
+    const getters = [
+      getSpecificNikeDeal,
+      getSpecificPumaDeal,
+      getSpecificStanleyDeal,
+      getSpecificAmazonDeal,
+      getSpecificMLDeal,
+      getSpecificKabumDeal,
+      getSpecificMizunoDeal,
+      getSpecificCeaDeal,
+      getSpecificShopeeDeal
+    ];
+    // Rotaciona ordem pelo relógio para diversificar as marcas no feed do Instagram
+    const shift = Math.floor(Date.now() / 3600000) % getters.length;
+    const rotated = [...getters.slice(shift), ...getters.slice(0, shift)];
+
+    let chosen = null;
+    for (const fn of rotated) {
+      try {
+        const d = await fn();
+        if (!d || !d.title || !d.imageUrl) continue;
+        const text = d.text || d.formattedText || '';
+        const check = validateOfferBeforeDispatch({ ...d, text });
+        if (!check.valid) continue;
+        const imgOk = await isInstagramCompatibleImage(d.imageUrl);
+        if (!imgOk) continue;
+        chosen = { ...d, text };
+        break;
+      } catch (_) {}
+    }
+
+    if (!chosen) {
+      logEntry('INSTAGRAM', '⚠️ Nenhuma oferta com imagem JPEG/PNG válida encontrada para o Instagram.');
+      return { ok: false, reason: 'no_compatible_deal' };
+    }
+
+    const formatted = buildInstagramAutoCaption(chosen);
+    const siteUrl = String(process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
+    const payload = {
+      imageUrl: chosen.imageUrl,
+      caption: formatted.caption,
+      title: chosen.title,
+      store: chosen.store || 'Loja Parceira Oficial',
+      price: formatted.price,
+      oldPrice: formatted.oldPrice,
+      discountPercent: formatted.discountPercent,
+      affiliateUrl: chosen.url || chosen.affiliateUrl || siteUrl,
+      siteUrl,
+      source,
+      sentAt: new Date().toISOString()
+    };
+
+    const res = await axios.post(instagramWebhookUrl, payload, {
+      timeout: 15000,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    logEntry('INSTAGRAM', `📸 Oferta enviada ao Make/Instagram (${res.status}): ${chosen.title} (${payload.store})`);
+    return { ok: true, status: res.status, title: chosen.title, store: payload.store, price: payload.price, imageUrl: chosen.imageUrl };
+  } catch (err) {
+    logEntry('WARN', `Falha ao enviar oferta para Webhook Instagram: ${err.message}`);
+    return { ok: false, reason: err.message };
+  } finally {
+    instagramPostInFlight = false;
+  }
+}
+
 function executeConsoleCommand(rawCmd) {
   const cmd = String(rawCmd || '').trim().toLowerCase();
   if (!cmd) return;
@@ -4705,6 +4894,8 @@ function executeConsoleCommand(rawCmd) {
     dispatchTestOfferPerCategory().catch((err) => logEntry('ERROR', `Erro no teste console: ${err.message}`));
   } else if (cmd === 'export-invites') {
     exportCommunityInviteLinks().catch((err) => logEntry('ERROR', `Erro ao exportar convites: ${err.message}`));
+  } else if (cmd === 'post-instagram') {
+    sendInstagramAutoPost('CONSOLE_TEST').catch((err) => logEntry('ERROR', `Erro no post Instagram: ${err.message}`));
   } else if (cmd === 'status') {
     logEntry('STATUS', `connected=${isConnected} queue=${dispatchQueue.length} catAgents=${defaultCategoryCoordinator.getStatus().activeCategoryAgents}`);
   }
