@@ -42,8 +42,7 @@ const DEFAULT_SEED_MEMORY = {
 function buildBioAndDisclosureBlock(ctx) {
   return [
     `🔗 LINK DO PRODUTO NA BIO: ${ctx.siteDisplay} (acesse a oferta oficial e entre grátis no Grupo VIP do WhatsApp!)`,
-    ``,
-    `📢 Transparência: sou afiliado oficial das lojas parceiras (posso receber comissão por compras feitas pelos links da bio, sem nenhum custo extra pra você). Preços e estoque pertencem à loja e podem mudar sem aviso.`
+    `🤝 Divulgação como afiliado oficial: você não paga nada a mais por isso e apoia o perfil! Preços sujeitos à alteração na loja.`
   ];
 }
 

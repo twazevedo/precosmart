@@ -87,7 +87,8 @@ test('4. Build de legenda orgânica nunca coloca URL na 1ª linha, inclui econom
     assert.doesNotMatch(firstLine, /https?:\/\//i);
     assert.match(out.caption, /250,00/);
     assert.match(out.caption, /LINK DO PRODUTO NA BIO/i);
-    assert.match(out.caption, /sou afiliado oficial/i);
+    assert.match(out.caption, /afiliado oficial/i);
+    assert.match(out.caption, /você não paga nada a mais/i);
     assert.equal(out.discountPercent, 42);
   }
 });
