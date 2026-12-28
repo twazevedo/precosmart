@@ -628,7 +628,7 @@ async function getNextLiveExtraCommissionDeal(options = {}) {
   return {
     type: 'product',
     id: picked.id,
-    store: 'Shopee Oficial (API)',
+    store: 'Shopee Oficial',
     title: picked.title,
     price: brl(picked.salePrice),
     rating: picked.rating,

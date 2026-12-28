@@ -92,3 +92,22 @@ test('4. Build de legenda orgânica nunca coloca URL na 1ª linha, inclui econom
     assert.equal(out.discountPercent, 42);
   }
 });
+
+test('5. Legenda pública nunca expõe termos técnicos como (API) nem gera erro "nesse Creatina"', () => {
+  assert.equal(engine.sanitizePublicStoreName('Shopee Oficial (API)'), 'Shopee Oficial');
+  assert.equal(engine.sanitizePublicStoreName('Mercado Livre (Scraper)'), 'Mercado Livre');
+  for (const m of engine.METHOD_CATALOG) {
+    const out = engine.buildOrganicCaptionWithMethod(
+      { method: m, variacao_obj: m.variacoes[0] },
+      {
+        title: 'Creatina Monohidratada Pura 300g Dark Lab',
+        store: 'Shopee Oficial (API)',
+        price: 'R$ 39,90',
+        oldPrice: 'R$ 75,28'
+      }
+    );
+    assert.doesNotMatch(out.caption, /\bAPI\b|\(API\)/i);
+    assert.doesNotMatch(out.caption, /nesse Creatina/i);
+    assert.match(out.caption, /Shopee Oficial/);
+  }
+});

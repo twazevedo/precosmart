@@ -39,6 +39,16 @@ const DEFAULT_SEED_MEMORY = {
   historico_execucoes: []
 };
 
+function sanitizePublicStoreName(rawStore) {
+  const cleaned = String(rawStore || '')
+    .replace(/\s*\(\s*(?:api|scraper|feed|bot|crawler|webhook|sync|auto)\s*\)\s*/gi, ' ')
+    .replace(/\b(?:api|scraper|crawler|webhook)\b/gi, ' ')
+    .replace(/\s*\(\s*\)\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || 'Loja Parceira Oficial';
+}
+
 function buildBioAndDisclosureBlock(ctx) {
   return [
     `🔗 LINK DO PRODUTO NA BIO: ${ctx.siteDisplay} (acesse a oferta oficial e entre grátis no Grupo VIP do WhatsApp!)`,
@@ -94,7 +104,7 @@ const METHOD_CATALOG = [
       return [
         `Muita gente ainda paga preço cheio nisso sem saber que caiu hoje... 👀`,
         ``,
-        `Estamos de olho nesse ${ctx.shortTitle} (${ctx.store}) e o valor deu uma bela recuada:`,
+        `Olha essa oferta de ${ctx.shortTitle} (${ctx.store}) que deu uma bela recuada hoje:`,
         ctx.oldPrice && ctx.price
           ? `📉 De ${ctx.oldPrice} caiu para ${ctx.price}${ctx.discountPercent >= 5 ? ` (${ctx.discountPercent}% abaixo)` : ''}`
           : `🏷️ Hoje saindo por ${ctx.price || 'valor promocional'}`,
@@ -157,7 +167,7 @@ const METHOD_CATALOG = [
           : `2️⃣ Valor monitorado hoje: ${ctx.price || 'Em oferta'}`,
         ctx.savingsStr
           ? `3️⃣ Diferença no bolso: ${ctx.savingsStr} de economia imediata`
-          : `3️⃣ Conferido hoje no radar oficial sem preço inflado`,
+          : `3️⃣ Conferido hoje sem preço inflado`,
         ctx.coupon ? `🎟️ Bônus: cupom ${ctx.coupon} ativo na loja` : null,
         ``,
         `📌 ${variacao.cta}`,
@@ -399,7 +409,7 @@ function buildOrganicCaptionWithMethod(selection, deal = {}, env = process.env) 
   const siteDisplay = siteUrl.replace(/^https?:\/\//i, '');
   const title = String(deal.title || 'Achado Verificado PreçoSmart').trim();
   const shortTitle = title.split(/\s+/).slice(0, 6).join(' ');
-  const store = String(deal.store || 'Loja Parceira Oficial').trim();
+  const store = sanitizePublicStoreName(deal.store);
   const textRaw = String(deal.text || deal.formattedText || '');
   const priceMatch = textRaw.match(/POR(?:\s+APENAS)?:\s*\*?(R\$\s*[\d.,]+)|POR\s+\*?(R\$\s*[\d.,]+)/i);
   const oldMatch = textRaw.match(/De\s+~?(R\$\s*[\d.,]+)~/i);
@@ -605,6 +615,7 @@ module.exports = {
   isMethodQuarantined,
   isInstagramRateLimited,
   selectNextInstagramMethod,
+  sanitizePublicStoreName,
   buildOrganicCaptionWithMethod,
   recordExecutionSuccess,
   recordTechnicalFailure,

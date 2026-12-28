@@ -3330,7 +3330,7 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         imageUrl: deal.imageUrl || null,
         text: deal.text,
         title: deal.title,
-        store: deal.store || 'Shopee Oficial (API)',
+        store: deal.store || 'Shopee Oficial',
         url: deal.url,
         canonicalIds: deal.rawUrl ? [extractCanonicalId(deal.rawUrl)].filter(Boolean) : [],
         keyword: deal.title,
