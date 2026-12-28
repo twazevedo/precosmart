@@ -50,8 +50,8 @@ export default function VitrineHero({
           alt=""
           aria-hidden="true"
           fetchpriority="high"
-          width="1408"
-          height="768"
+          width="1920"
+          height="1080"
           onError={() => setBannerError(true)}
           className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
         />

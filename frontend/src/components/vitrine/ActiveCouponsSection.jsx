@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Copy, Check, ArrowUpRight } from 'lucide-react';
+import { getStoreBrandMeta } from '../../utils/imageEnhance';
 
 /**
  * Seção clean de cupons ativos AWIN — bordas leves, cópia em 1 clique e botão discreto.
@@ -64,6 +65,7 @@ export default function ActiveCouponsSection({ coupons = [], searchTerm = '', on
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {visible.map((coupon) => {
           const isCopied = copiedId === coupon.id;
+          const brand = getStoreBrandMeta(coupon.store);
           return (
             <div
               key={coupon.id}
@@ -71,9 +73,18 @@ export default function ActiveCouponsSection({ coupons = [], searchTerm = '', on
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900">
-                    {coupon.store}
-                  </span>
+                  <div className="inline-flex items-center gap-2 min-w-0">
+                    <span
+                      aria-hidden="true"
+                      className="w-6 h-6 rounded-lg inline-flex items-center justify-center text-[10px] font-black shrink-0 shadow-xs"
+                      style={{ backgroundColor: brand.bg, color: brand.fg }}
+                    >
+                      {brand.abbr}
+                    </span>
+                    <span className="text-xs font-bold text-slate-900 truncate">
+                      {coupon.store}
+                    </span>
+                  </div>
                   {coupon.expiryLabel && (
                     <span className="text-[11px] text-slate-400">
                       até {coupon.expiryLabel}

@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Clock, Flame, MessageCircle } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
+import {
+  enhanceVitrineImageUrl,
+  isGenericPlaceholderImage,
+} from '../../utils/imageEnhance';
 
 const ROUND_WINDOW_MS = 15 * 60 * 1000;
 
@@ -39,6 +43,7 @@ function getCountdownToNextRound() {
 export default function HotDealsSection({ items = [], searchTerm = '' }) {
   const scrollerRef = useRef(null);
   const [failedIds, setFailedIds] = useState(() => new Set());
+  const [loadedIds, setLoadedIds] = useState(() => new Set());
   const [countdown, setCountdown] = useState(() => getCountdownToNextRound());
 
   useEffect(() => {
@@ -49,7 +54,12 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
   }, []);
 
   if (searchTerm.trim()) return null;
-  const visible = items.filter((it) => Boolean(it?.imageUrl) && !failedIds.has(it.id));
+  const visible = items.filter(
+    (it) =>
+      Boolean(it?.imageUrl) &&
+      !isGenericPlaceholderImage(it.imageUrl) &&
+      !failedIds.has(it.id)
+  );
   if (!visible.length) return null;
 
   const scrollByCards = (dir) => {
@@ -104,10 +114,12 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
         ref={scrollerRef}
         className="flex gap-4 overflow-x-auto snap-x snap-mandatory no-scrollbar horizontal-fade-scroller pb-2"
       >
-        {visible.map((item) => {
+        {visible.map((item, idx) => {
           const groupUrl = item.communityInviteUrl || SITE_CONFIG.defaultVipInviteUrl;
           const groupLabel = item.communityShortName || 'Grupo VIP';
           const savingsLabel = formatSavingsBRL(item);
+          const enhancedSrc = enhanceVitrineImageUrl(item.imageUrl);
+          const isLoaded = loadedIds.has(item.id);
 
           return (
             <article
@@ -119,7 +131,7 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
                 target="_blank"
                 rel="noopener noreferrer sponsored"
                 data-affiliate-network={item.network}
-                className="relative block w-full pt-[92%] bg-white overflow-hidden"
+                className="relative block w-full pt-[92%] bg-slate-50/90 overflow-hidden"
                 aria-label={`Ver oferta quente: ${item.title}`}
               >
                 {item.isLive && (
@@ -133,21 +145,47 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
                     -{item.discountPercent}%
                   </span>
                 )}
-                <div className="absolute inset-0 flex items-center justify-center p-4">
-                  <img
-                    src={item.imageUrl}
-                    alt={item.title}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setFailedIds((prev) => {
-                        const next = new Set(prev);
-                        next.add(item.id);
-                        return next;
-                      })
-                    }
-                    className="w-full h-full object-contain hover:scale-[1.04] transition-transform duration-300"
-                  />
+                <div className="absolute inset-0 p-2.5">
+                  <div
+                    className={`relative w-full h-full rounded-xl ring-1 ring-slate-200/60 flex items-center justify-center p-3 overflow-hidden transition-colors duration-300 ${
+                      isLoaded ? 'bg-white' : 'img-skeleton-shimmer'
+                    }`}
+                  >
+                    <img
+                      src={enhancedSrc}
+                      alt={item.title}
+                      loading="lazy"
+                      decoding="async"
+                      fetchpriority={idx >= 4 ? 'low' : undefined}
+                      referrerPolicy="no-referrer"
+                      ref={(el) => {
+                        if (el && el.complete && el.naturalWidth > 0 && !isLoaded) {
+                          setLoadedIds((prev) => {
+                            if (prev.has(item.id)) return prev;
+                            const next = new Set(prev);
+                            next.add(item.id);
+                            return next;
+                          });
+                        }
+                      }}
+                      onLoad={() =>
+                        setLoadedIds((prev) => {
+                          if (prev.has(item.id)) return prev;
+                          const next = new Set(prev);
+                          next.add(item.id);
+                          return next;
+                        })
+                      }
+                      onError={() =>
+                        setFailedIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(item.id);
+                          return next;
+                        })
+                      }
+                      className="w-full h-full object-contain hover:scale-[1.04] transition-transform duration-300"
+                    />
+                  </div>
                 </div>
               </a>
 

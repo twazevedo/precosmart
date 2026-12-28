@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { ArrowUpRight, RefreshCw, MessageCircle, ExternalLink, X } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
 import { fetchCatalogPage } from '../../utils/vitrineClient';
+import { enhanceVitrineImageUrl, getStoreBrandMeta } from '../../utils/imageEnhance';
 
 /**
  * Card de produto clean com DOIS links claros:
@@ -9,9 +10,12 @@ import { fetchCatalogPage } from '../../utils/vitrineClient';
  * 2) Link direto para o grupo da Comunidade WhatsApp da categoria daquele produto
  */
 function ProductCard({ item, onImageError }) {
+  const [imgLoaded, setImgLoaded] = useState(false);
   if (!item?.imageUrl) return null;
   const communityUrl = item.communityInviteUrl || SITE_CONFIG.defaultVipInviteUrl;
   const communityShort = item.communityShortName || 'Grupo VIP';
+  const enhancedSrc = enhanceVitrineImageUrl(item.imageUrl);
+  const brand = getStoreBrandMeta(item.store);
 
   return (
     <article className="group flex flex-col bg-white rounded-2xl border border-slate-200/80 overflow-hidden hover:shadow-lg hover:border-slate-300 transition-all duration-200">
@@ -20,7 +24,7 @@ function ProductCard({ item, onImageError }) {
         target="_blank"
         rel="noopener noreferrer sponsored"
         data-affiliate-network={item.network}
-        className="relative block w-full pt-[100%] bg-white overflow-hidden"
+        className="relative block w-full pt-[100%] bg-slate-50/90 overflow-hidden"
         aria-label={`Ver oferta: ${item.title}`}
       >
         {item.isLive && (
@@ -35,23 +39,43 @@ function ProductCard({ item, onImageError }) {
           </span>
         )}
 
-        <div className="absolute inset-0 flex items-center justify-center p-5">
-          <img
-            src={item.imageUrl}
-            alt={item.title}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => onImageError?.(item.id)}
-            className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-300"
-          />
+        <div className="absolute inset-0 p-2.5">
+          <div
+            className={`relative w-full h-full rounded-xl ring-1 ring-slate-200/60 flex items-center justify-center p-3.5 overflow-hidden transition-colors duration-300 ${
+              imgLoaded ? 'bg-white' : 'img-skeleton-shimmer'
+            }`}
+          >
+            <img
+              src={enhancedSrc}
+              alt={item.title}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              ref={(el) => {
+                if (el && el.complete && el.naturalWidth > 0 && !imgLoaded) {
+                  setImgLoaded(true);
+                }
+              }}
+              onLoad={() => setImgLoaded(true)}
+              onError={() => onImageError?.(item.id)}
+              className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-300"
+            />
+          </div>
         </div>
       </a>
 
       <div className="flex flex-1 flex-col justify-between px-4 pb-4 pt-2.5 border-t border-slate-100">
         <div>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-semibold text-slate-400 truncate">
-              {item.store}
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 truncate">
+              <span
+                aria-hidden="true"
+                className="w-4 h-4 rounded-full inline-flex items-center justify-center text-[8px] font-black shrink-0"
+                style={{ backgroundColor: brand.bg, color: brand.fg }}
+              >
+                {brand.abbr}
+              </span>
+              <span className="truncate">{item.store}</span>
             </p>
             <span className="text-[10px] font-medium text-slate-400 truncate">
               {communityShort}

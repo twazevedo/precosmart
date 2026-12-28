@@ -313,18 +313,40 @@ function formatExpiryBR(raw) {
 }
 
 export function cleanSafeImageUrl(url) {
-  const s = String(url || '').trim();
+  let s = String(url || '').trim();
   if (!s || !/^https?:\/\//i.test(s)) return null;
+  if (/\/_next\/image\?/i.test(s)) {
+    try {
+      const parsed = new URL(s);
+      const inner = parsed.searchParams.get('url');
+      if (inner && /^https?:\/\//i.test(inner)) s = inner;
+    } catch {
+      // mantém URL original
+    }
+  }
   if (KABUM_SYNTHETIC_S3_RX.test(s)) return null;
   if (STANLEY_DEAD_FBITS_RX.test(s)) return null;
   const pumaMatch = s.match(/^https?:\/\/images\.puma\.net\/images\/(\d+)\//i);
   if (pumaMatch && PUMA_IMAGE_OVERRIDES[pumaMatch[1]]) {
     return PUMA_IMAGE_OVERRIDES[pumaMatch[1]];
   }
-  return s
+  let normalized = s
     .replace(/^http:\/\//i, 'https://')
     .replace(/\s+/g, '%20')
     .replace('img.terabyteshop.com.br/produto/m/', 'img.terabyteshop.com.br/produto/g/');
+  if (/media-amazon\.com\/images\/I\//i.test(normalized)) {
+    normalized = normalized.replace(
+      /\._+[^/]*_(?:S[XYLR]|U[XYLS])(\d{2,3})[^/]*_\.(jpe?g|png|webp)$/i,
+      (match, _n, ext) => {
+        const dims = (match.match(/(?:S[XYLR]|U[XYLS])(\d{2,4})/gi) || [])
+          .map((d) => Number(d.replace(/[^\d]/g, '')))
+          .filter((n) => n > 0);
+        const maxDim = dims.length ? Math.max(...dims) : 0;
+        return maxDim > 0 && maxDim < 600 ? `._AC_SL1000_.${ext}` : match;
+      }
+    );
+  }
+  return normalized;
 }
 
 export function getCachedImageHealth(url, nowMs = Date.now()) {
