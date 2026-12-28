@@ -1,0 +1,421 @@
+/**
+ * @file instagramCardRenderer.js — Estúdio Automático de Cards 4:5 (1080×1350 sRGB JPEG)
+ * @description Renderiza cards promocionais de alta conversão para o feed do Instagram (@precos.smart):
+ *  - Dimensão 1080×1350 (proporção 4:5 vertical — maior área de tela no feed do Instagram)
+ *  - Formato baseline JPEG sRGB (<350 KB), 100% compatível com Instagram Graph API / Make.com
+ *  - Usa backdrop studio AAA (assets/ig_card_backdrop.jpg) + fontes TTF empacotadas (assets/fonts/)
+ *  - Usa ícones vetoriais SVG puros (zero emojis Unicode no SVG -> zero caixas vazias no Linux)
+ *  - Upload HTTPS público automático (catbox.moe com validação HEAD image/jpeg) + fallback seguro
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const axios = require('axios');
+
+// Configura Fontconfig local ANTES de carregar Sharp/libvips para garantir fontes nítidas no Linux/KataBump
+const BUNDLED_FONTS_DIR = path.join(__dirname, 'assets', 'fonts');
+const BUNDLED_FONTS_CONF = path.join(BUNDLED_FONTS_DIR, 'fonts.conf');
+if (fs.existsSync(BUNDLED_FONTS_CONF) && !process.env.FONTCONFIG_FILE) {
+  process.env.FONTCONFIG_FILE = BUNDLED_FONTS_CONF;
+  process.env.FONTCONFIG_PATH = BUNDLED_FONTS_DIR;
+}
+
+let sharp = null;
+try {
+  sharp = require('sharp');
+} catch (_) {
+  sharp = null;
+}
+
+const { isSafePublicUrlAsync, upgradeToHdImage } = require('./mirror');
+const { sanitizePublicStoreName } = require('./instagramLearningEngine');
+
+const CARD_W = 1080;
+const CARD_H = 1350;
+const DEFAULT_BACKDROP_PATH = path.join(__dirname, 'assets', 'ig_card_backdrop.jpg');
+
+const STORE_THEMES = [
+  { rx: /shopee/i,          accent: '#EE4D2D', pillText: '#FFFFFF', priceColor: '#FF8A3D', label: 'SHOPEE OFICIAL' },
+  { rx: /mercado\s*livre/i, accent: '#FFE600', pillText: '#0B1220', priceColor: '#FFE600', label: 'MERCADO LIVRE' },
+  { rx: /amazon/i,          accent: '#FF9900', pillText: '#0B1220', priceColor: '#FFB340', label: 'AMAZON BRASIL' },
+  { rx: /nike/i,            accent: '#F8FAFC', pillText: '#0B1220', priceColor: '#FF8A1F', label: 'NIKE OFICIAL' },
+  { rx: /kabum/i,           accent: '#FF6500', pillText: '#FFFFFF', priceColor: '#FF8A1F', label: 'KABUM OFICIAL' },
+  { rx: /stanley/i,         accent: '#10B981', pillText: '#052E16', priceColor: '#34D399', label: 'STANLEY OFICIAL' },
+  { rx: /puma/i,            accent: '#E11D48', pillText: '#FFFFFF', priceColor: '#FB7185', label: 'PUMA OFICIAL' },
+  { rx: /adidas/i,          accent: '#38BDF8', pillText: '#082F49', priceColor: '#38BDF8', label: 'ADIDAS OFICIAL' },
+  { rx: /mizuno/i,          accent: '#3B82F6', pillText: '#FFFFFF', priceColor: '#60A5FA', label: 'MIZUNO OFICIAL' },
+  { rx: /c&a|cea/i,         accent: '#EC4899', pillText: '#FFFFFF', priceColor: '#F472B6', label: 'C&A OFICIAL' },
+  { rx: /magalu|magazine/i, accent: '#0086FF', pillText: '#FFFFFF', priceColor: '#38BDF8', label: 'MAGALU OFICIAL' },
+  { rx: /terabyte/i,        accent: '#F97316', pillText: '#FFFFFF', priceColor: '#FB923C', label: 'TERABYTESHOP' }
+];
+
+function resolveStoreTheme(rawStore) {
+  const clean = sanitizePublicStoreName(rawStore);
+  for (const t of STORE_THEMES) {
+    if (t.rx.test(clean)) return { ...t, label: clean.toUpperCase().slice(0, 22) };
+  }
+  return {
+    accent: '#FF7A00',
+    pillText: '#FFFFFF',
+    priceColor: '#FF9A3C',
+    label: (clean || 'OFERTA VERIFICADA').toUpperCase().slice(0, 22)
+  };
+}
+
+function escXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function stripNonBasicChars(str) {
+  // Remove emojis fora do BMP para nunca renderizar caixas vazias no Pango/Linux
+  return String(str || '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function wrapLines(text, maxChars = 32, maxLines = 2) {
+  const words = stripNonBasicChars(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  let truncated = false;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const next = cur ? `${cur} ${w}` : w;
+    if (next.length <= maxChars) {
+      cur = next;
+    } else if (lines.length < maxLines - 1) {
+      if (cur) lines.push(cur);
+      cur = w;
+    } else {
+      truncated = true;
+      break;
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  if (truncated && lines.length > 0) {
+    const last = lines[lines.length - 1];
+    lines[lines.length - 1] = last.slice(0, Math.max(4, maxChars - 3)).replace(/[\s,.-]+$/, '') + '...';
+  }
+  return lines.length ? lines : ['Oferta Verificada PrecoSmart'];
+}
+
+function parseBRL(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const cleaned = String(val || '').replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+  if (cleaned.includes(',')) return parseFloat(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  return parseFloat(cleaned) || 0;
+}
+
+function formatBRL(val) {
+  const num = parseBRL(val);
+  if (num <= 0) return '';
+  return 'R$ ' + num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function fetchProductBuffer(imageUrl, opts = {}) {
+  if (Buffer.isBuffer(opts.productBuffer)) return opts.productBuffer;
+  if (!imageUrl || !sharp) return null;
+  const hdUrl = upgradeToHdImage(imageUrl) || imageUrl;
+  const httpClient = opts.httpClient || axios;
+  try {
+    if (!opts.httpClient && !(await isSafePublicUrlAsync(hdUrl))) return null;
+    const res = await httpClient.get(hdUrl, {
+      responseType: 'arraybuffer',
+      timeout: opts.timeoutMs || 10000,
+      maxContentLength: 10 * 1024 * 1024,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8'
+      },
+      validateStatus: () => true
+    });
+    if (res.status < 200 || res.status >= 300 || !res.data || res.data.length < 1500) return null;
+    const buf = Buffer.from(res.data);
+    await sharp(buf, { failOn: 'none' }).metadata();
+    return buf;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Renderiza um Card Promocional Studio 4:5 (1080×1350 JPEG sRGB) pronto para o Instagram.
+ */
+async function renderInstagramPromoCard(deal = {}, opts = {}) {
+  if (!sharp) {
+    return { ok: false, reason: 'sharp_unavailable' };
+  }
+
+  const productBuf = await fetchProductBuffer(deal.imageUrl, opts);
+  if (!productBuf) {
+    return { ok: false, reason: 'product_image_unavailable' };
+  }
+
+  const theme = resolveStoreTheme(deal.store);
+  const titleLines = wrapLines(deal.title || 'Oferta Verificada', 31, 2);
+  const curNum = parseBRL(deal.price);
+  const oldNum = parseBRL(deal.oldPrice);
+  const priceText = curNum > 0 ? formatBRL(curNum) : stripNonBasicChars(deal.price || 'EM OFERTA');
+  const oldPriceText = oldNum > curNum && curNum > 0 ? formatBRL(oldNum) : '';
+  const discPct =
+    Number(deal.discountPercent) > 0
+      ? Math.round(Number(deal.discountPercent))
+      : (oldNum > curNum && curNum > 0 ? Math.round(((oldNum - curNum) / oldNum) * 100) : 0);
+  const savingsNum = oldNum > curNum && curNum > 0 ? Number((oldNum - curNum).toFixed(2)) : 0;
+  const savingsText = savingsNum >= 5 ? formatBRL(savingsNum) : '';
+  const couponText = stripNonBasicChars(deal.coupon || '').toUpperCase().slice(0, 18);
+  const siteDisplay = stripNonBasicChars(opts.siteDisplay || 'PRECOSMART.PAGES.DEV').toUpperCase();
+  const isViralDrop = discPct >= 35 || Number(deal.viralScore) >= 82;
+
+  // 1. Prepara foto do produto nítida e centralizada no palco branco (820×510)
+  let trimmedProduct = await sharp(productBuf, { failOn: 'none' })
+    .rotate()
+    .flatten({ background: '#ffffff' })
+    .toBuffer();
+  try {
+    const t = await sharp(trimmedProduct).trim({ threshold: 16 }).toBuffer();
+    const m = await sharp(t).metadata();
+    if (m.width >= 80 && m.height >= 80) trimmedProduct = t;
+  } catch (_) {}
+
+  const prodLayer = await sharp(trimmedProduct)
+    .resize(760, 445, { fit: 'contain', background: '#ffffff' })
+    .sharpen({ sigma: 0.7 })
+    .png()
+    .toBuffer();
+
+  // 2. Carrega backdrop studio AAA se disponível (ou gradiente navy de alta qualidade)
+  const backdropPath = opts.backdropPath || DEFAULT_BACKDROP_PATH;
+  let baseLayer;
+  if (fs.existsSync(backdropPath)) {
+    baseLayer = await sharp(backdropPath)
+      .resize(CARD_W, CARD_H, { fit: 'cover' })
+      .modulate({ brightness: 0.92, saturation: 1.08 })
+      .png()
+      .toBuffer();
+  } else {
+    baseLayer = Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#070B16"/>
+          <stop offset="55%" stop-color="#0D1528"/>
+          <stop offset="100%" stop-color="#151E36"/>
+        </linearGradient>
+        <radialGradient id="g1" cx="88%" cy="10%" r="48%">
+          <stop offset="0%" stop-color="#FF7A00" stop-opacity="0.30"/>
+          <stop offset="100%" stop-color="#FF7A00" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="g2" cx="12%" cy="88%" r="46%">
+          <stop offset="0%" stop-color="#EC4899" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#EC4899" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#bg)"/>
+      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#g1)"/>
+      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#g2)"/>
+    </svg>`);
+  }
+
+  // 3. Camada principal de UI (moldura, topo, palco branco, título, card de preço e barra CTA)
+  const fontFam = 'Trebuchet MS, sans-serif';
+  const mainSvg = Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="frameStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#FF7A00" stop-opacity="0.65"/>
+        <stop offset="50%" stop-color="#EC4899" stop-opacity="0.35"/>
+        <stop offset="100%" stop-color="#10B981" stop-opacity="0.55"/>
+      </linearGradient>
+      <linearGradient id="ctaGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#10B981"/>
+        <stop offset="100%" stop-color="#059669"/>
+      </linearGradient>
+      <linearGradient id="priceCardBg" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0E172C" stop-opacity="0.94"/>
+        <stop offset="100%" stop-color="#14203C" stop-opacity="0.96"/>
+      </linearGradient>
+    </defs>
+
+    <!-- Moldura glass escura -->
+    <rect x="34" y="34" width="${CARD_W - 68}" height="${CARD_H - 68}" rx="38" fill="#070C18" fill-opacity="0.58" stroke="url(#frameStroke)" stroke-width="3"/>
+
+    <!-- Cabeçalho: Marca à esquerda + Selo da Loja à direita -->
+    <circle cx="96" cy="96" r="22" fill="#FF7A00" fill-opacity="0.18" stroke="#FF7A00" stroke-width="2.5"/>
+    <path d="M98 83 L88 97 L96 97 L94 109 L104 95 L96 95 Z" fill="#FF8A1F"/>
+    <text x="132" y="106" font-family="${fontFam}" font-size="31" font-weight="700" fill="#FFFFFF" letter-spacing="1.5">PREÇOSMART</text>
+
+    <rect x="640" y="68" width="366" height="54" rx="27" fill="${theme.accent}"/>
+    <text x="823" y="103" text-anchor="middle" font-family="${fontFam}" font-size="22" font-weight="700" fill="${theme.pillText}" letter-spacing="1.2">${escXml(theme.label)}</text>
+
+    <!-- Palco branco elevado para foto do produto -->
+    <rect x="92" y="156" width="896" height="572" rx="36" fill="#000000" fill-opacity="0.32"/>
+    <rect x="86" y="148" width="896" height="572" rx="36" fill="#FFFFFF"/>
+
+    <!-- Título do produto (2 linhas limpas e centralizadas) -->
+    <text x="540" y="786" text-anchor="middle" font-family="${fontFam}" font-size="40" font-weight="700" fill="#FFFFFF">${escXml(titleLines[0])}</text>
+    ${titleLines[1]
+      ? `<text x="540" y="838" text-anchor="middle" font-family="${fontFam}" font-size="38" font-weight="700" fill="#CBD5E1">${escXml(titleLines[1])}</text>`
+      : ''}
+
+    <!-- Card de Preço DE -> POR -->
+    <rect x="86" y="874" width="908" height="270" rx="34" fill="url(#priceCardBg)" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="3"/>
+
+    ${oldPriceText
+      ? `<text x="540" y="932" text-anchor="middle" font-family="${fontFam}" font-size="33" font-weight="700" fill="#94A3B8" text-decoration="line-through">DE ${escXml(oldPriceText)}</text>`
+      : `<text x="540" y="930" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#94A3B8" letter-spacing="2">OFERTA VERIFICADA HOJE</text>`}
+
+    <text x="540" y="1038" text-anchor="middle" font-family="${fontFam}" font-size="94" font-weight="700" fill="${theme.priceColor}">${escXml(priceText)}</text>
+
+    ${savingsText
+      ? `<rect x="260" y="1068" width="560" height="52" rx="26" fill="#10B981" fill-opacity="0.2" stroke="#10B981" stroke-width="2"/>
+         <text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#34D399">ECONOMIZE ${escXml(savingsText)} NA HORA</text>`
+      : couponText
+        ? `<rect x="250" y="1068" width="580" height="52" rx="26" fill="#FF7A00" fill-opacity="0.22" stroke="#FF7A00" stroke-width="2"/>
+           <text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#FDBA74">CUPOM ATIVO: ${escXml(couponText)}</text>`
+        : `<text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="24" font-weight="700" fill="#CBD5E1">PRODUTO ORIGINAL DIRETO NA LOJA OFICIAL</text>`}
+
+    <!-- Barra inferior CTA -->
+    <rect x="86" y="1174" width="908" height="86" rx="43" fill="url(#ctaGrad)"/>
+    <text x="540" y="1227" text-anchor="middle" font-family="${fontFam}" font-size="28" font-weight="700" fill="#FFFFFF" letter-spacing="1">LINK DA OFERTA NA BIO  •  ${escXml(siteDisplay)}</text>
+
+    <text x="540" y="1296" text-anchor="middle" font-family="${fontFam}" font-size="20" font-weight="400" fill="#94A3B8">Divulgação como afiliado • Preço e estoque sujeitos à alteração na loja</text>
+  </svg>`);
+
+  // 4. Camada superior de selos sobre a foto do produto (-% OFF + DESTAQUE VIRAL)
+  const badgesSvg = (discPct >= 5 || isViralDrop)
+    ? Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="discGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#FF5500"/>
+            <stop offset="100%" stop-color="#DC2626"/>
+          </linearGradient>
+          <linearGradient id="viralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#B91C1C"/>
+            <stop offset="100%" stop-color="#E11D48"/>
+          </linearGradient>
+        </defs>
+        ${isViralDrop ? `
+          <rect x="116" y="176" width="276" height="62" rx="31" fill="#000000" fill-opacity="0.22"/>
+          <rect x="112" y="172" width="276" height="62" rx="31" fill="url(#viralGrad)" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M148 189 L137 204 L145 204 L143 217 L154 202 L146 202 Z" fill="#FDE047"/>
+          <text x="262" y="211" text-anchor="middle" font-family="${fontFam}" font-size="24" font-weight="700" fill="#FFFFFF" letter-spacing="0.8">QUEDA REAL</text>
+        ` : ''}
+        ${discPct >= 5 ? `
+          <rect x="744" y="176" width="214" height="72" rx="24" fill="#000000" fill-opacity="0.24"/>
+          <rect x="740" y="172" width="214" height="72" rx="24" fill="url(#discGrad)" stroke="#FFFFFF" stroke-width="3"/>
+          <text x="847" y="220" text-anchor="middle" font-family="${fontFam}" font-size="36" font-weight="700" fill="#FFFFFF">-${discPct}% OFF</text>
+        ` : ''}
+      </svg>`)
+    : null;
+
+  const layers = [
+    { input: mainSvg, top: 0, left: 0 },
+    { input: prodLayer, top: 248, left: 160 }
+  ];
+  if (badgesSvg) layers.push({ input: badgesSvg, top: 0, left: 0 });
+
+  const jpegBuffer = await sharp(baseLayer)
+    .composite(layers)
+    .toColorspace('srgb')
+    .jpeg({ quality: 90, progressive: false, chromaSubsampling: '4:4:4' })
+    .toBuffer();
+
+  if (opts.outputPath) {
+    fs.mkdirSync(path.dirname(opts.outputPath), { recursive: true });
+    fs.writeFileSync(opts.outputPath, jpegBuffer);
+  }
+
+  return {
+    ok: true,
+    buffer: jpegBuffer,
+    width: CARD_W,
+    height: CARD_H,
+    bytes: jpegBuffer.length,
+    discPct,
+    priceText,
+    oldPriceText,
+    savingsText,
+    storeLabel: theme.label
+  };
+}
+
+function buildMultipartBody(boundary, fields, fileField, filename, contentType, fileBuf) {
+  const parts = [];
+  for (const [k, v] of Object.entries(fields)) {
+    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  }
+  parts.push(
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`
+    )
+  );
+  parts.push(fileBuf);
+  parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
+  return Buffer.concat(parts);
+}
+
+/**
+ * Sobe um JPEG renderizado para CDN HTTPS público (catbox.moe) e confirma HEAD 200 image/jpeg
+ * antes de entregar a URL ao Make.com / Instagram Graph API.
+ */
+async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
+  if (!Buffer.isBuffer(jpegBuffer) || jpegBuffer.length < 2000) {
+    return { ok: false, reason: 'invalid_jpeg_buffer' };
+  }
+  const httpClient = opts.httpClient || axios;
+  const filename = opts.filename || `precosmart_ig_${Date.now()}.jpg`;
+
+  try {
+    const boundary = `----PSCard${Date.now()}${Math.floor(Math.random() * 9999)}`;
+    const body = buildMultipartBody(
+      boundary,
+      { reqtype: 'fileupload' },
+      'fileToUpload',
+      filename,
+      'image/jpeg',
+      jpegBuffer
+    );
+
+    const res = await httpClient.post('https://catbox.moe/user/api.php', body, {
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'User-Agent': 'PrecoSmartBot/3.0'
+      },
+      timeout: opts.timeoutMs || 15000,
+      maxBodyLength: 10 * 1024 * 1024,
+      validateStatus: () => true
+    });
+
+    const uploadedUrl = String(res.data || '').trim();
+    if (res.status !== 200 || !/^https:\/\/files\.catbox\.moe\/.+\.(?:jpe?g|png)$/i.test(uploadedUrl)) {
+      return { ok: false, reason: `catbox_http_${res.status}`, detail: uploadedUrl.slice(0, 120) };
+    }
+
+    // Valida acessibilidade direta com Content-Type image/jpeg para Meta/Instagram
+    const head = await httpClient.head(uploadedUrl, { timeout: 8000, validateStatus: () => true });
+    const ct = String(head.headers?.['content-type'] || '').toLowerCase();
+    if (head.status !== 200 || !ct.includes('image/jpeg')) {
+      return { ok: false, reason: `head_invalid_${head.status}_${ct}` };
+    }
+
+    return { ok: true, url: uploadedUrl, host: 'catbox.moe' };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'upload_failed' };
+  }
+}
+
+module.exports = {
+  CARD_W,
+  CARD_H,
+  DEFAULT_BACKDROP_PATH,
+  resolveStoreTheme,
+  renderInstagramPromoCard,
+  uploadCardToPublicHttps
+};

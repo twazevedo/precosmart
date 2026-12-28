@@ -165,6 +165,12 @@ const {
   recordPerformanceFailure,
   buildLearningMemorySummary
 } = require('./instagramLearningEngine');
+const {
+  INSTAGRAM_VIRAL_AGENTS,
+  loadAgentsState,
+  runInstagramViralPipeline,
+  buildViralAgentsStatusReport
+} = require('./instagramViralAgents');
 
 // ── Coordenação entre processos (Bot WhatsApp ↔ 30 Agentes do Site) ──────────
 const SHARED_PECHINCHOU_LOCK = path.resolve(__dirname, '..', 'backend', 'data', '.pechinchou_sync_lock.json');
@@ -2662,6 +2668,19 @@ app.post('/api/instagram/post-now', requireApiAuth, async (req, res) => {
   }
 });
 
+app.get('/api/instagram/agents', requireApiAuth, (req, res) => {
+  try {
+    res.json({
+      ok: true,
+      totalAgents: INSTAGRAM_VIRAL_AGENTS.length,
+      roster: INSTAGRAM_VIRAL_AGENTS,
+      state: loadAgentsState()
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.get('/api/instagram/memory', requireApiAuth, (req, res) => {
   try {
     const memory = loadLearningMemory();
@@ -3274,7 +3293,10 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `🚀 *Crescimento Orgânico & Instagram:*\n` +
         `• \`/enquete\` — Dispara enquete interativa no Grupo VIP\n` +
         `• \`/convite\` — Dispara convite viral de indicação no Grupo VIP\n` +
-        `• \`/insta\` — Gera Pack Instagram hoje (Stories + Carrossel + Reels + Legenda)`
+        `• \`/insta\` — Gera Pack Instagram hoje (Stories + Carrossel + Reels + Legenda)\n` +
+        `• \`/instagentes\` — Status dos 10 Agentes de Crescimento Viral no Instagram\n` +
+        `• \`/instamemoria\` — Memória de aprendizado e quarentena do Instagram\n` +
+        `• \`/postarinsta\` — Dispara agora 1 ciclo dos 10 agentes no @precos.smart`
       );
       return;
     }
@@ -4039,11 +4061,19 @@ async function handleIncomingMessage(sock, msg) {
         const resInsta = await sendInstagramAutoPost('ADMIN_CMD_INSTA');
         await sock.sendMessage(remoteJid, {
           text: resInsta.ok
-            ? `📸 *Oferta enviada para o Instagram (@precos.smart) via Make!*\n\n🛒 ${resInsta.title}\n🏪 ${resInsta.store}\n💥 ${resInsta.price || 'Em oferta'}\n🧠 Método: \`${resInsta.metodo_id}\` (${resInsta.modo})\n🔄 Variação: \`${resInsta.variacao_controlada}\`\n➡️ Próximo ciclo: ${resInsta.o_que_mudou_proximo_ciclo}`
+            ? `📸 *Oferta enviada pelos 10 Agentes Virais para o @precos.smart!*\n\n🛒 ${resInsta.title}\n🏪 ${resInsta.store}\n🔥 Score viral: *${resInsta.viralScore || '-'}/100* (${resInsta.niche || 'geral'})\n🎨 Arte: \`${resInsta.imageMode || 'studio_card_4x5'}\`\n🧠 Método: \`${resInsta.metodo_id}\` (${resInsta.modo})\n🔄 Variação: \`${resInsta.variacao_controlada}\`\n➡️ Próximo ciclo: ${resInsta.o_que_mudou_proximo_ciclo}`
             : `⚠️ Não foi possível enviar ao Instagram agora (${resInsta.reason || 'erro'}).${resInsta.o_que_mudou_proximo_ciclo ? `\n➡️ ${resInsta.o_que_mudou_proximo_ciclo}` : ''}`
         }, { quoted: msg });
       } catch (err) {
         try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao postar no Instagram: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^\/insta[-_]?agentes(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: buildViralAgentsStatusReport() }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao consultar agentes IG: ${err.message}` }, { quoted: msg }); } catch (_) {}
       }
       return;
     }
@@ -4900,162 +4930,57 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
     return { ok: false, reason: 'webhook_not_configured' };
   }
 
-  // Regra 3 (Tipo A): pausa automática se rate-limit foi detectado recentemente
-  const rateState = isInstagramRateLimited();
-  if (rateState.paused) {
-    const msg = `Pausado por rate-limit até ${rateState.until}`;
-    logEntry('INSTAGRAM', `⏸️ ${msg}`);
-    return { ok: false, reason: 'rate_limit_cooldown', o_que_mudou_proximo_ciclo: msg };
-  }
-
-  // Regra 1 + 2.2 + 4: consulta memória antes de agir (anti-repetição + 20%–30% inéditos)
-  const selection = selectNextInstagramMethod();
-
   instagramPostInFlight = true;
   try {
     const getters = [
+      getSpecificShopeeDeal,
+      getSpecificAmazonDeal,
+      getSpecificMLDeal,
       getSpecificNikeDeal,
       getSpecificPumaDeal,
       getSpecificStanleyDeal,
-      getSpecificAmazonDeal,
-      getSpecificMLDeal,
       getSpecificKabumDeal,
       getSpecificMizunoDeal,
-      getSpecificCeaDeal,
-      getSpecificShopeeDeal
+      getSpecificCeaDeal
     ];
-    // Rotaciona ordem pelo relógio para diversificar as marcas no feed do Instagram
+    // Rotaciona ordem pelo relógio para diversificar as marcas avaliadas pelo Radar Viral (Agente 01)
     const shift = Math.floor(Date.now() / 3600000) % getters.length;
     const rotated = [...getters.slice(shift), ...getters.slice(0, shift)];
 
-    let chosen = null;
+    // Coleta até 4 candidatos reais com mídia compatível para os Agentes 01 e 02 ranquearem o item mais viral
+    const candidates = [];
     for (const fn of rotated) {
+      if (candidates.length >= 4) break;
       try {
         const d = await fn();
         if (!d || !d.title || !d.imageUrl) continue;
         const text = d.text || d.formattedText || '';
         const check = validateOfferBeforeDispatch({ ...d, text });
         if (!check.valid) continue;
-        // Fallback Tipo A imediato: pula mídias não JPEG/PNG sem travar o pipeline
         const imgOk = await isInstagramCompatibleImage(d.imageUrl);
         if (!imgOk) continue;
-        chosen = { ...d, text };
-        break;
+        candidates.push({ ...d, text });
       } catch (_) {}
     }
 
-    if (!chosen) {
-      const fallbackNote = 'Nenhuma mídia JPEG/PNG compatível encontrada; próximo ciclo tentará novo horário/catálogo.';
-      recordTechnicalFailure({
-        metodo_id: selection.metodo_id,
-        agente: selection.agente,
-        causa_provavel: 'no_compatible_jpeg_png_media',
-        novo_metodo_tentado: 'pular_para_proxima_janela_com_outras_marcas',
-        cooldownHours: 2
-      });
-      logEntry('INSTAGRAM', `⚠️ ${fallbackNote}`);
-      return { ok: false, reason: 'no_compatible_deal', o_que_mudou_proximo_ciclo: fallbackNote };
-    }
-
-    const formatted = buildOrganicCaptionWithMethod(selection, chosen, process.env);
-    const siteUrl = String(process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
-    const payload = {
-      imageUrl: chosen.imageUrl,
-      caption: formatted.caption,
-      title: chosen.title,
-      store: chosen.store || 'Loja Parceira Oficial',
-      price: formatted.price,
-      oldPrice: formatted.oldPrice,
-      discountPercent: formatted.discountPercent,
-      affiliateUrl: chosen.url || chosen.affiliateUrl || siteUrl,
-      siteUrl,
+    const result = await runInstagramViralPipeline({
       source,
-      sentAt: new Date().toISOString(),
-      metodo_id: selection.metodo_id,
-      agente: selection.agente,
-      modo: selection.modo,
-      variacao_controlada: selection.variacao_controlada,
-      o_que_mudou_proximo_ciclo: selection.o_que_mudou_proximo_ciclo
-    };
-
-    // Máximo 1 retentativa rápida apenas para falha momentânea de rede/5xx (nunca loop; nunca em 429)
-    let res = null;
-    let lastErr = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        res = await axios.post(instagramWebhookUrl, payload, {
-          timeout: 15000,
-          headers: { 'Content-Type': 'application/json' }
-        });
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const status = err?.response?.status || 0;
-        const errText = String(err?.response?.data || err?.message || '');
-        const isRateLimit = status === 429 || /rate[- ]?limit|too many requests/i.test(errText);
-        const isTransient = !isRateLimit && (status >= 500 || /ECONNRESET|ETIMEDOUT|EAI_AGAIN/i.test(errText));
-        if (isRateLimit || !isTransient || attempt === 2) break;
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-    }
-
-    if (lastErr || !res) {
-      const status = lastErr?.response?.status || 0;
-      const errText = String(lastErr?.response?.data || lastErr?.message || 'webhook_error');
-      const isRateLimit = status === 429 || /rate[- ]?limit|too many requests/i.test(errText);
-      recordTechnicalFailure({
-        metodo_id: selection.metodo_id,
-        agente: selection.agente,
-        causa_provavel: isRateLimit ? `HTTP 429 rate limit: ${errText.slice(0, 120)}` : `HTTP ${status || 'ERR'}: ${errText.slice(0, 120)}`,
-        novo_metodo_tentado: isRateLimit ? 'pausa_rate_limit_12h' : 'quarentena_24h_e_troca_de_metodo',
-        isRateLimit,
-        cooldownHours: isRateLimit ? 12 : 24
-      });
-      const nextNote = isRateLimit
-        ? 'Rate-limit detectado: publicação pausada por 12h.'
-        : `Método ${selection.metodo_id} colocado em quarentena por 24h; próximo ciclo usará outro método.`;
-      logEntry('WARN', `Falha Tipo A ao enviar para Webhook Instagram: ${errText} | ${nextNote}`);
-      return { ok: false, reason: errText, o_que_mudou_proximo_ciclo: nextNote };
-    }
-
-    recordExecutionSuccess({
-      metodo_id: selection.metodo_id,
-      agente: selection.agente,
-      modo: selection.modo,
-      variacao_controlada: selection.variacao_controlada,
-      contexto: `${payload.store} — ${chosen.title.slice(0, 60)}`,
-      metrica_subiu: 'webhook_make_200_ok',
-      o_que_funcionou: `Legenda orgânica sem link na 1ª linha (${selection.formato})`,
-      proxima_evolucao: selection.o_que_mudou_proximo_ciclo,
-      promoteToValidated: false
+      candidates,
+      webhookUrl: instagramWebhookUrl,
+      env: process.env
     });
 
-    logEntry(
-      'INSTAGRAM',
-      `📸 Enviado ao Make (${res.status}) | metodo=${selection.metodo_id} (${selection.modo}/${selection.variacao_controlada}) | ${chosen.title} (${payload.store}) | Próximo: ${selection.o_que_mudou_proximo_ciclo}`
-    );
-    return {
-      ok: true,
-      status: res.status,
-      title: chosen.title,
-      store: payload.store,
-      price: payload.price,
-      imageUrl: chosen.imageUrl,
-      metodo_id: selection.metodo_id,
-      modo: selection.modo,
-      variacao_controlada: selection.variacao_controlada,
-      o_que_mudou_proximo_ciclo: selection.o_que_mudou_proximo_ciclo
-    };
+    if (result.ok) {
+      logEntry(
+        'INSTAGRAM',
+        `🚀 10 Agentes Virais -> Make (${result.status}) | score=${result.viralScore}/100 (${result.niche}) | arte=${result.imageMode} | metodo=${result.metodo_id} (${result.modo}/${result.variacao_controlada}) | ${result.title} (${result.store})`
+      );
+    } else {
+      logEntry('WARN', `Pipeline 10 Agentes Instagram (${source}): ${result.reason} | ${result.o_que_mudou_proximo_ciclo || ''}`);
+    }
+    return result;
   } catch (err) {
-    recordTechnicalFailure({
-      metodo_id: selection.metodo_id,
-      agente: selection.agente,
-      causa_provavel: err.message,
-      novo_metodo_tentado: 'quarentena_24h_e_troca_de_metodo',
-      cooldownHours: 24
-    });
-    logEntry('WARN', `Falha ao enviar oferta para Webhook Instagram: ${err.message}`);
+    logEntry('WARN', `Falha no pipeline de 10 Agentes Instagram: ${err.message}`);
     return { ok: false, reason: err.message };
   } finally {
     instagramPostInFlight = false;

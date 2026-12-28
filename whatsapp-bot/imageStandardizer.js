@@ -15,6 +15,16 @@
  */
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+
+const BUNDLED_FONTS_DIR = path.join(__dirname, 'assets', 'fonts');
+const BUNDLED_FONTS_CONF = path.join(BUNDLED_FONTS_DIR, 'fonts.conf');
+if (fs.existsSync(BUNDLED_FONTS_CONF) && !process.env.FONTCONFIG_FILE) {
+  process.env.FONTCONFIG_FILE = BUNDLED_FONTS_CONF;
+  process.env.FONTCONFIG_PATH = BUNDLED_FONTS_DIR;
+}
+
 let sharp = null;
 try {
   sharp = require('sharp');
