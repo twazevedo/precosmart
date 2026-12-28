@@ -85,18 +85,43 @@ export async function fetchCatalogPage({
   const normQ = normalizeSearch(q);
 
   let filtered = allItems;
-  if (store && store !== 'Todas') {
-    filtered = filtered.filter((it) => it.store === store);
-  }
-  if (category && category !== 'Todas') {
-    filtered = filtered.filter((it) => it.category === category);
-  }
   if (normQ) {
     const terms = normQ.split(/\s+/).filter(Boolean);
     filtered = filtered.filter((it) => {
       const hay = normalizeSearch(`${it.title} ${it.store} ${it.category} ${it.couponCode || ''}`);
       return terms.every((t) => hay.includes(t));
     });
+  }
+
+  // Recalcula contadores dinâmicos por loja e categoria conforme os filtros
+  const storeCountMap = new Map();
+  for (const it of filtered) {
+    storeCountMap.set(it.store, (storeCountMap.get(it.store) || 0) + 1);
+  }
+  const dynamicStoreCounts = normQ
+    ? Array.from(storeCountMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, count]) => ({ name, count }))
+    : (catalog?.storeCounts || []);
+
+  if (store && store !== 'Todas') {
+    filtered = filtered.filter((it) => it.store === store);
+  }
+
+  const catCountMap = new Map();
+  for (const it of filtered) {
+    catCountMap.set(it.category, (catCountMap.get(it.category) || 0) + 1);
+  }
+  const baseCats = Array.isArray(catalog?.categoryCounts) ? catalog.categoryCounts : [];
+  const dynamicCategoryCounts =
+    (store && store !== 'Todas') || normQ
+      ? baseCats
+          .map((c) => ({ ...c, count: catCountMap.get(c.name) || 0 }))
+          .filter((c) => c.count > 0 || c.name === category)
+      : baseCats;
+
+  if (category && category !== 'Todas') {
+    filtered = filtered.filter((it) => it.category === category);
   }
 
   const sorted = [...filtered];
@@ -125,8 +150,8 @@ export async function fetchCatalogPage({
     offset: safeOffset,
     limit: safeLimit,
     hasMore: safeOffset + slice.length < sorted.length,
-    storeCounts: catalog?.storeCounts || [],
-    categoryCounts: catalog?.categoryCounts || [],
+    storeCounts: dynamicStoreCounts,
+    categoryCounts: dynamicCategoryCounts,
     items: slice,
   };
 }

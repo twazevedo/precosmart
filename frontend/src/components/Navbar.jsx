@@ -4,13 +4,11 @@ import {
   PlusCircle,
   Sparkles,
   ArrowLeft,
-  Snowflake,
 } from 'lucide-react';
 import { SITE_CONFIG } from '../config/siteConfig';
 
 /**
- * Barra superior minimalista com a foto de perfil oficial enviada pelo usuário
- * (`/images/precosmart-logo.png`), links discretos e um único CTA principal (Grupo VIP).
+ * Barra superior minimalista — 100% focada na Vitrine pública (sem links internos quebrados no online).
  */
 export default function Navbar({
   activeTab,
@@ -21,21 +19,21 @@ export default function Navbar({
   vipInviteUrl,
 }) {
   const isVitrine = activeTab === 'vitrine';
-  const isNatal = SITE_CONFIG.theme === 'natal';
+  const isVirada = SITE_CONFIG.theme === 'virada';
 
   return (
     <header
       className={`sticky top-0 z-30 backdrop-blur-md text-white border-b ${
-        isNatal
+        isVirada
           ? 'bg-[#090D1A]/95 border-amber-400/20'
           : 'bg-[#090D1A]/95 border-white/10'
       }`}
     >
-      {isNatal && isVitrine && SITE_CONFIG.holidayBanner?.enabled && (
-        <div className="bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#065F46] text-amber-50 text-[11px] sm:text-xs font-semibold py-1.5 px-4 text-center flex items-center justify-center gap-2 border-b border-amber-300/20">
-          <Snowflake className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+      {isVirada && isVitrine && SITE_CONFIG.holidayBanner?.enabled && (
+        <div className="bg-gradient-to-r from-[#0F172A] via-[#78350F] to-[#0F172A] text-amber-100 text-[11px] sm:text-xs font-semibold py-1.5 px-4 text-center flex items-center justify-center gap-2 border-b border-amber-300/20">
+          <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <span className="truncate">{SITE_CONFIG.holidayBanner.text}</span>
-          <Snowflake className="w-3.5 h-3.5 text-amber-200 shrink-0 hidden sm:inline" />
+          <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0 hidden sm:inline" />
         </div>
       )}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -44,14 +42,19 @@ export default function Navbar({
           <button
             type="button"
             className="flex items-center gap-3 shrink-0 group"
-            onClick={() => setActiveTab('vitrine')}
+            onClick={() => {
+              setActiveTab('vitrine');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           >
             <img
               src={SITE_CONFIG.logoUrl}
               alt={SITE_CONFIG.brandName}
+              width="36"
+              height="36"
               className={`w-9 h-9 rounded-full object-cover ring-1 transition-all ${
-                isNatal
-                  ? 'ring-amber-300/60 group-hover:ring-red-400'
+                isVirada
+                  ? 'ring-amber-300/60 group-hover:ring-[#FF7A00]'
                   : 'ring-white/20 group-hover:ring-[#FF7A00]'
               }`}
             />
@@ -60,31 +63,27 @@ export default function Navbar({
             </span>
           </button>
 
-          {/* Navegação enxuta e clean */}
+          {/* Navegação 100% focada na vitrine pública */}
           {isVitrine ? (
             <nav
               aria-label="Seções da Vitrine"
               className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300"
             >
+              <a href="#destaques" className="hover:text-amber-300 transition-colors">
+                Destaques
+              </a>
               <a href="#ofertas" className="hover:text-white transition-colors">
                 Ofertas
+              </a>
+              <a href="#comunidade" className="hover:text-emerald-400 transition-colors">
+                Comunidade
               </a>
               <a href="#cupons" className="hover:text-white transition-colors">
                 Cupons
               </a>
               <a href="#departamentos" className="hover:text-white transition-colors">
-                Categorias
+                Shopee
               </a>
-              <a href="#transparencia" className="hover:text-white transition-colors">
-                Transparência
-              </a>
-              <button
-                type="button"
-                onClick={() => setActiveTab('compare')}
-                className="hover:text-white transition-colors"
-              >
-                Comparador
-              </button>
             </nav>
           ) : (
             <nav

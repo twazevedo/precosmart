@@ -1,4 +1,4 @@
-/* Estilos base globais — Visual Clean PreçoSmart */
+/* Estilos base globais — Visual Clean PreçoSmart (Modern Web Guidance) */
 html {
   scroll-behavior: smooth;
 }
@@ -45,32 +45,77 @@ body {
   overflow: hidden;
 }
 
-/* Neve sutil exclusiva do banner de Natal (zero poluição nos cards) */
-@keyframes natalSnowFall {
-  0% {
-    transform: translateY(-16px) translateX(0);
-    opacity: 0;
-  }
-  15% {
-    opacity: 0.7;
-  }
-  85% {
-    opacity: 0.55;
-  }
-  100% {
-    transform: translateY(390px) translateX(18px);
-    opacity: 0;
+/* Adia layout/paint apenas em seções abaixo da dobra com tamanho intrínseco para zero CLS */
+.vitrine-below-fold {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 460px;
+}
+
+/* Scrollability Affordance Fades em trilhas horizontais (sem JS extra, com degradação limpa) */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .horizontal-fade-scroller {
+    --fade-size: 2.25rem;
+    scroll-padding-inline: var(--fade-size);
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: mwg-reveal-fade-start linear both, mwg-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
 }
 
-.natal-flake {
+@keyframes mwg-reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes mwg-hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+/* Brilhos sutis champagne/ouro do Especial Virada (apenas no banner hero, respeitando reduced-motion) */
+@keyframes viradaSparkle {
+  0%, 100% {
+    opacity: 0.15;
+    transform: scale(0.75) translateY(0);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.2) translateY(-6px);
+  }
+}
+
+.virada-sparkle {
   position: absolute;
-  top: -10px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 0 6px rgba(255, 240, 200, 0.55);
+  background: radial-gradient(circle, #fef3c7 0%, #f59e0b 65%, transparent 100%);
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
   pointer-events: none;
-  animation-name: natalSnowFall;
-  animation-timing-function: linear;
+  animation-name: viradaSparkle;
+  animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .virada-sparkle {
+    animation: none;
+    opacity: 0.45;
+  }
 }

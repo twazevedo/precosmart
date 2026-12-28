@@ -35,7 +35,164 @@ const WATCHED_BOT_FILES = [
   'terabyteCatalog.json',
   'shopeeCategories.json',
   'config/stores.json',
+  'config/communityGroups.json',
 ];
+
+const DEFAULT_COMMUNITY_GROUPS = [
+  {
+    id: 'hardware_gamer',
+    name: 'Hardware & PC Gamer',
+    shortName: 'Hardware & Gamer',
+    description: 'Placas de vídeo, SSDs, monitores, periféricos, celulares e tech.',
+    inviteUrl: 'https://chat.whatsapp.com/J4nrpYju4g7GafE54BNChO',
+  },
+  {
+    id: 'moda_calcados',
+    name: 'Moda & Calçados',
+    shortName: 'Moda & Calçados',
+    description: 'Tênis, roupas esportivas, calçados e acessórios das grandes marcas.',
+    inviteUrl: 'https://chat.whatsapp.com/GOcKIThVX4U1ga2YN7Ka3Z',
+  },
+  {
+    id: 'casa_eletro',
+    name: 'Casa & Eletrodomésticos',
+    shortName: 'Casa & Eletro',
+    description: 'Stanley, eletrodomésticos, TVs, ar-condicionado, cozinha, LEGO e presentes.',
+    inviteUrl: 'https://chat.whatsapp.com/LJe9FKiRGyx1JoCL6EOoml',
+  },
+  {
+    id: 'beleza_cuidados',
+    name: 'Beleza & Cuidados',
+    shortName: 'Beleza & Cuidados',
+    description: 'Perfumes, skincare, farmácia, suplementos e cuidados pessoais.',
+    inviteUrl: 'https://chat.whatsapp.com/Ikso5PjCorH1ET14ZBh2XM',
+  },
+  {
+    id: 'shopee_cupons',
+    name: 'Achados Shopee & Cupons',
+    shortName: 'Shopee & Cupons',
+    description: 'Achadinhos virais, importados AliExpress, ofertas relâmpago e cupons.',
+    inviteUrl: 'https://chat.whatsapp.com/KKvYBd7obsEB0pNDvF0UYs',
+  },
+];
+
+const STORE_CANONICAL_MAP = new Map([
+  ['aliexpress', 'AliExpress Brasil'],
+  ['aliexpress brasil', 'AliExpress Brasil'],
+  ['terabyte', 'TerabyteShop'],
+  ['terabyteshop', 'TerabyteShop'],
+  ['kabum', 'KaBuM! Brasil'],
+  ['kabum!', 'KaBuM! Brasil'],
+  ['kabum! brasil', 'KaBuM! Brasil'],
+  ['nike', 'Nike Brasil'],
+  ['nike brasil', 'Nike Brasil'],
+  ['puma', 'Puma Brasil'],
+  ['puma brasil', 'Puma Brasil'],
+  ['mizuno', 'Mizuno Brasil'],
+  ['mizuno brasil', 'Mizuno Brasil'],
+  ['olympikus', 'Olympikus'],
+  ['lacoste', 'Lacoste Brasil'],
+  ['lacoste brasil', 'Lacoste Brasil'],
+  ['havaianas', 'Havaianas Brasil'],
+  ['havaianas brasil', 'Havaianas Brasil'],
+  ['stanley', 'Stanley Brasil'],
+  ['stanley brasil', 'Stanley Brasil'],
+  ['lg', 'LG Brasil'],
+  ['lg brasil', 'LG Brasil'],
+  ['c&a', 'C&A Brasil'],
+  ['c&a brasil', 'C&A Brasil'],
+  ['amazon', 'Amazon Brasil'],
+  ['amazon brasil', 'Amazon Brasil'],
+  ['magalu', 'Magazine Luiza'],
+  ['magazine luiza', 'Magazine Luiza'],
+  ['mercado livre', 'Mercado Livre'],
+  ['mercadolivre', 'Mercado Livre'],
+  ['shopee', 'Shopee Brasil'],
+  ['shopee brasil', 'Shopee Brasil'],
+  ['drogaria venancio', 'Drogaria Venâncio'],
+  ['drogaria venâncio', 'Drogaria Venâncio'],
+  ['lego', 'LEGO Brasil'],
+  ['lego brasil', 'LEGO Brasil'],
+  ['shark-ninja', 'Shark-Ninja'],
+  ['ninja', 'Shark-Ninja'],
+]);
+
+function normalizeStoreName(storeName) {
+  const raw = String(storeName || '').trim();
+  if (!raw) return 'Loja Parceira';
+  return STORE_CANONICAL_MAP.get(raw.toLowerCase()) || raw;
+}
+
+function loadCommunityGroupsDirectory() {
+  const cfg = readBotJsonSafe('config/communityGroups.json', null);
+  const byId = new Map();
+  for (const ag of Array.isArray(cfg?.categoryAgents) ? cfg.categoryAgents : []) {
+    if (ag?.id) byId.set(ag.id, ag);
+  }
+  return DEFAULT_COMMUNITY_GROUPS.map((def) => {
+    const live = byId.get(def.id);
+    return {
+      ...def,
+      name: live?.name || def.name,
+      inviteUrl:
+        live?.inviteUrl && /^https:\/\/chat\.whatsapp\.com\//i.test(live.inviteUrl)
+          ? live.inviteUrl
+          : def.inviteUrl,
+    };
+  });
+}
+
+function resolveCommunityCategoryId({ store = '', title = '', rawCategory = '', network = '', couponCode = '' } = {}) {
+  const norm = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const lowStore = norm(store);
+  const lowTitle = norm(title);
+  const lowCat = norm(rawCategory);
+  const lowNet = norm(network);
+  const hay = `${lowTitle} ${lowCat}`;
+
+  if (lowNet === 'shopee' || /\bshopee\b/.test(lowStore)) {
+    return 'shopee_cupons';
+  }
+  if (/\b(terabyte|kabum|pichau)\b/.test(lowStore)) {
+    return 'hardware_gamer';
+  }
+  if (/\b(nike|puma|mizuno|olympikus|under\s*armour|lacoste|c&a|havaianas|hope|clovis|decathlon|lauri|fossil)\b/.test(lowStore)) {
+    return 'moda_calcados';
+  }
+  if (/\b(boticario|eudora|quem\s*disse|berenice|o\.?u\.?i|venancio|drogaria|farmacia)\b/.test(lowStore)) {
+    return 'beleza_cuidados';
+  }
+  if (/\b(stanley|shark|ninja|giuliana|lego)\b/.test(lowStore)) {
+    return 'casa_eletro';
+  }
+  if (/\blg\b/.test(lowStore)) {
+    if (/\b(monitor|notebook|gram|ultragear)\b/.test(hay)) return 'hardware_gamer';
+    return 'casa_eletro';
+  }
+  if (/\baliexpress\b/.test(lowStore)) {
+    return 'shopee_cupons';
+  }
+
+  if (/\b(rtx|gtx|rx\s*\d|radeon|geforce|placa\s+de\s+video|placa.?mae|processador|ryzen|intel\s+core|ssd|nvme|memoria\s+ram|ddr[45]|fonte\s+\d{3,4}w|gabinete|cooler|monitor|teclado|mouse|headset|cadeira\s+gamer|pc\s+gamer|notebook|macbook|playstation|ps5|xbox|nintendo|dualsense|smartphone|iphone|galaxy|redmi|poco|motorola|tablet|ipad|kindle|smartwatch|fone|airpods|roteador|webcam|microfone|hardware|perifericos|informatica)\b/.test(hay)) {
+    return 'hardware_gamer';
+  }
+  if (/\b(perfume|colonia|body\s+splash|hidratante|creme|serum|protetor\s+solar|shampoo|condicionador|capilar|maquiagem|batom|skincare|vitamina|creatina|whey|colageno|suplemento|desodorante|secador|chapinha|barbeador|depilador|beleza|saude)\b/.test(hay)) {
+    return 'beleza_cuidados';
+  }
+  if (/\b(tenis|sapato|sapatenis|chinelo|sandalia|bota|chuteira|camiseta|camisa|jaqueta|moletom|blusa|casaco|calca|bermuda|short|vestido|saia|cueca|calcinha|sutia|lingerie|pijama|meia|bone|mochila|bolsa|carteira|cinto|oculos|relogio|calcados|moda|feminino|masculino|infantil|unissex|esporte)\b/.test(hay)) {
+    return 'moda_calcados';
+  }
+  if (/\b(air\s*fryer|airfryer|fritadeira|cafeteira|liquidificador|batedeira|panela|frigideira|garrafa|copo|aspirador|geladeira|refrigerador|fogao|cooktop|micro.?ondas|maquina\s+de\s+lavar|lava\s+e\s+seca|ar.?condicionado|ventilador|climatizador|umidificador|smart\s*tv|tv\s+\d{2}|soundbar|colchao|travesseiro|lencol|edredom|toalha|escrivaninha|cadeira|mesa|sofa|ferramenta|parafusadeira|furadeira|casa|eletro|jardim|cozinha|brinquedo)\b/.test(hay)) {
+    return 'casa_eletro';
+  }
+  if (couponCode) return 'shopee_cupons';
+  return 'casa_eletro';
+}
 
 function getBotFilesFingerprint() {
   let maxMtime = 0;
@@ -572,12 +729,42 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
     checkedAt: lastImageVerificationAt,
   };
 
-  // 1. Diretório de lojas parceiras aprovadas
-  const partnerStores = buildPartnerStoreDirectory(env).filter((store) => {
-    const check = validateAffiliateUrl(store.url, env);
-    registerAudit(audit, check.network, check.ok);
-    return check.ok;
-  });
+  // 1. Diretório de lojas parceiras aprovadas + Comunidade por categoria
+  const communityGroups = loadCommunityGroupsDirectory();
+  const communityGroupById = new Map(communityGroups.map((g) => [g.id, g]));
+
+  const enrichWithCommunity = (it) => {
+    const canonicalStore = normalizeStoreName(it.store);
+    const communityCategoryId = resolveCommunityCategoryId({
+      store: canonicalStore,
+      title: it.title,
+      rawCategory: it.category,
+      network: it.network,
+      couponCode: it.couponCode,
+    });
+    const grp = communityGroupById.get(communityCategoryId) || communityGroups[0];
+    return {
+      ...it,
+      store: canonicalStore,
+      subCategory: it.category || null,
+      category: grp.name,
+      communityCategoryId: grp.id,
+      communityGroupName: grp.name,
+      communityShortName: grp.shortName,
+      communityInviteUrl: grp.inviteUrl,
+    };
+  };
+
+  const partnerStores = buildPartnerStoreDirectory(env)
+    .map((store) => ({
+      ...store,
+      catalogStoreName: normalizeStoreName(store.name),
+    }))
+    .filter((store) => {
+      const check = validateAffiliateUrl(store.url, env);
+      registerAudit(audit, check.network, check.ok);
+      return check.ok;
+    });
 
   // 2. Catálogo TerabyteShop (somente produtos com foto oficial; JSON do bot permanece intacto)
   const teraRaw = readBotJsonSafe('terabyteCatalog.json', { items: [], categoryCounts: {} });
@@ -760,23 +947,52 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
   // Catálogo completo em RAM (Ofertas ao vivo primeiro + Amazon/ML + Terabyte com foto + todos os produtos únicos válidos AWIN)
   const fullCatalog = [];
   const seenCatalogUrl = new Set();
-  for (const it of [...liveValidItems, ...extraMarketplaceItems, ...terabyteItems, ...allAwinItems]) {
-    if (seenCatalogUrl.has(it.affiliateUrl)) continue;
-    seenCatalogUrl.add(it.affiliateUrl);
-    fullCatalog.push(it);
+  for (const rawIt of [...liveValidItems, ...extraMarketplaceItems, ...terabyteItems, ...allAwinItems]) {
+    if (seenCatalogUrl.has(rawIt.affiliateUrl)) continue;
+    seenCatalogUrl.add(rawIt.affiliateUrl);
+    fullCatalog.push(enrichWithCommunity(rawIt));
   }
   const fullStoreMap = new Map();
   const fullCatMap = new Map();
+  const communityCountMap = new Map();
   for (const it of fullCatalog) {
     fullStoreMap.set(it.store, (fullStoreMap.get(it.store) || 0) + 1);
     fullCatMap.set(it.category, (fullCatMap.get(it.category) || 0) + 1);
+    communityCountMap.set(it.communityCategoryId, (communityCountMap.get(it.communityCategoryId) || 0) + 1);
   }
   const fullStoreCounts = Array.from(fullStoreMap.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([name, count]) => ({ name, count }));
-  const fullCategoryCounts = Array.from(fullCatMap.entries())
-    .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => ({ name, count }));
+  const fullCategoryCounts = communityGroups
+    .map((g) => ({ id: g.id, name: g.name, shortName: g.shortName, inviteUrl: g.inviteUrl, count: communityCountMap.get(g.id) || 0 }))
+    .filter((c) => c.count > 0);
+  const communityGroupsWithCounts = communityGroups.map((g) => ({
+    ...g,
+    count: communityCountMap.get(g.id) || 0,
+  }));
+
+  // Marca quais lojas parceiras têm produtos no catálogo (para clique filtrar direto na vitrine)
+  const partnerStoresEnriched = partnerStores.map((st) => ({
+    ...st,
+    catalogCount: fullStoreMap.get(st.catalogStoreName) || 0,
+  }));
+
+  // Seleção curada de Ofertas Quentes (Ao vivo + maiores descontos variados por categoria)
+  const hotDealsPool = fullCatalog
+    .filter((it) => !it.isLowDesire && (it.isLive || (it.discountPercent || 0) >= 20 || it.couponCode))
+    .sort((a, b) => {
+      if (Boolean(b.isLive) !== Boolean(a.isLive)) return b.isLive ? 1 : -1;
+      return (b.discountPercent || 0) - (a.discountPercent || 0);
+    });
+  const hotDeals = [];
+  const hotPerStore = new Map();
+  for (const it of hotDealsPool) {
+    if (hotDeals.length >= 12) break;
+    const sc = hotPerStore.get(it.store) || 0;
+    if (sc >= 2) continue;
+    hotPerStore.set(it.store, sc + 1);
+    hotDeals.push(it);
+  }
 
   const brandAgentsSummary = getBrandAgentsStatus({ storeCountsMap: fullStoreMap, env });
 
@@ -865,20 +1081,21 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
 
   const payload = {
     vipInviteUrl: `https://chat.whatsapp.com/${inviteCode}`,
+    communityGroups: communityGroupsWithCounts,
     updatedAt: now.toISOString(),
-    partnerStores,
+    partnerStores: partnerStoresEnriched,
     terabyte: {
       partnerId: cfg.terabyte,
       tag: cfg.terabyteTag,
       generatedAt: teraRaw.generatedAt || null,
       totalProducts: terabyteItems.length,
       categoryCounts: terabyteCategoryCounts,
-      items: terabyteItems,
+      items: terabyteItems.map(enrichWithCommunity),
     },
     awinDeals: {
       totalProducts: awinItems.length,
-      stores: [...new Set(awinItems.map((i) => i.store))],
-      items: awinItems,
+      stores: [...new Set(awinItems.map((i) => normalizeStoreName(i.store)))],
+      items: awinItems.map(enrichWithCommunity),
     },
     coupons: {
       totalCoupons: voucherItems.length,
@@ -892,9 +1109,9 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
     linkAudit: audit,
     imageAudit,
     liveDeals: {
-      totalProducts: liveValidItems.length,
+      totalProducts: hotDeals.length,
       lastSweepAt: liveSnap.lastSweepAt,
-      items: liveValidItems.slice(0, 24),
+      items: hotDeals,
     },
     freshness: {
       liveSyncedAt: liveSnap.lastSweepAt,
@@ -908,7 +1125,7 @@ export function buildVitrinePayload({ forceReload = false, env = process.env, no
       totalAwin: allAwinItems.length,
       totalLive: liveValidItems.length,
       stores: fullStoreCounts,
-      categories: fullCategoryCounts.slice(0, 18),
+      categories: fullCategoryCounts,
     },
   };
 

@@ -1,16 +1,17 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, RefreshCw, MessageCircle, ExternalLink, X } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
 import { fetchCatalogPage } from '../../utils/vitrineClient';
 
 /**
- * Card de produto estilo loja moderna (clean):
- * - Foto limpa em proporção 1:1 fixa (zero esticamento entre lojas 3:4 e 1:1)
- * - Apenas um badge discreto de desconto no canto superior direito quando >= 10%
- * - Se a imagem falhar em tempo de execução, avisa o catálogo para ocultar o card sem buracos
+ * Card de produto clean com DOIS links claros:
+ * 1) Link oficial de afiliado do produto ("Ver oferta")
+ * 2) Link direto para o grupo da Comunidade WhatsApp da categoria daquele produto
  */
 function ProductCard({ item, onImageError }) {
   if (!item?.imageUrl) return null;
+  const communityUrl = item.communityInviteUrl || SITE_CONFIG.defaultVipInviteUrl;
+  const communityShort = item.communityShortName || 'Grupo VIP';
 
   return (
     <article className="group flex flex-col bg-white rounded-2xl border border-slate-200/80 overflow-hidden hover:shadow-lg hover:border-slate-300 transition-all duration-200">
@@ -29,11 +30,7 @@ function ProductCard({ item, onImageError }) {
           </span>
         )}
         {item.discountPercent >= 10 && (
-          <span
-            className={`absolute top-3 right-3 z-10 rounded-full text-white px-2.5 py-0.5 text-[11px] font-bold ${
-              SITE_CONFIG.theme === 'natal' ? 'bg-[#991B1B]' : 'bg-[#090D1A]'
-            }`}
-          >
+          <span className="absolute top-3 right-3 z-10 rounded-full bg-[#090D1A] text-white px-2.5 py-0.5 text-[11px] font-bold">
             -{item.discountPercent}%
           </span>
         )}
@@ -50,11 +47,16 @@ function ProductCard({ item, onImageError }) {
         </div>
       </a>
 
-      <div className="flex flex-1 flex-col justify-between px-4 pb-4 pt-2 border-t border-slate-100">
+      <div className="flex flex-1 flex-col justify-between px-4 pb-4 pt-2.5 border-t border-slate-100">
         <div>
-          <p className="text-[11px] font-medium text-slate-400 truncate">
-            {item.store}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold text-slate-400 truncate">
+              {item.store}
+            </p>
+            <span className="text-[10px] font-medium text-slate-400 truncate">
+              {communityShort}
+            </span>
+          </div>
           <h3 className="mt-1 text-sm font-semibold text-slate-800 line-clamp-2 leading-snug min-h-[2.5rem]">
             {item.title}
           </h3>
@@ -65,7 +67,7 @@ function ProductCard({ item, onImageError }) {
           )}
         </div>
 
-        <div className="mt-3 pt-2">
+        <div className="mt-3 pt-2 space-y-2">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-h-[1.75rem]">
             <span className="text-base sm:text-lg font-extrabold text-slate-950 tracking-tight whitespace-nowrap">
               {item.price || 'Ver preço'}
@@ -82,14 +84,21 @@ function ProductCard({ item, onImageError }) {
             target="_blank"
             rel="noopener noreferrer sponsored"
             data-affiliate-network={item.network}
-            className={`mt-3 w-full inline-flex items-center justify-center gap-1 rounded-xl text-white py-2.5 px-3 text-xs font-bold transition-colors ${
-              SITE_CONFIG.theme === 'natal'
-                ? 'bg-[#0F172A] hover:bg-[#991B1B]'
-                : 'bg-slate-900 hover:bg-[#FF7A00]'
-            }`}
+            className="w-full inline-flex items-center justify-center gap-1 rounded-xl bg-[#090D1A] hover:bg-[#FF7A00] text-white py-2.5 px-3 text-xs font-bold transition-colors"
           >
             <span>Ver oferta</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
+          </a>
+
+          <a
+            href={communityUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 py-1.5 px-2.5 text-[11px] font-bold transition-colors"
+            title={`Entrar no grupo ${item.category || communityShort} no WhatsApp`}
+          >
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Grupo {communityShort}</span>
           </a>
         </div>
       </div>
@@ -98,19 +107,23 @@ function ProductCard({ item, onImageError }) {
 }
 
 /**
- * Catálogo unificado clean paginado no backend (exibe 100% dos produtos válidos de todas as lojas
- * sem carregar milhares de registros de uma vez no navegador).
+ * Catálogo unificado organizado nas 5 Categorias Oficiais da Comunidade (zero duplicatas),
+ * sincronizado com a barra de Lojas Parceiras e a seção da Comunidade.
  */
 export default function MultiStoreCatalogSection({
   terabyteItems = [],
   awinItems = [],
   catalogMeta = null,
+  partnerStores = [],
+  communityGroups = [],
+  storeFilter = 'Todas',
+  onStoreFilterChange,
+  categoryFilter = 'Todas',
+  onCategoryFilterChange,
   searchTerm = '',
   refreshKey = 0,
   lastUpdatedAt = null,
 }) {
-  const [storeFilter, setStoreFilter] = useState('Todas');
-  const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [sortBy, setSortBy] = useState('featured');
   const [debouncedSearch, setDebouncedSearch] = useState(searchTerm);
   const [serverItems, setServerItems] = useState(null);
@@ -136,7 +149,6 @@ export default function MultiStoreCatalogSection({
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  // Busca inicial / ao trocar filtros (API backend ou fallback estático Cloudflare Pages)
   useEffect(() => {
     const ctrl = new AbortController();
 
@@ -194,7 +206,7 @@ export default function MultiStoreCatalogSection({
       setServerTotal(Number(json.total) || 0);
       setServerHasMore(Boolean(json.hasMore));
     } catch {
-      // mantém itens já carregados se houver falha momentânea
+      // mantém itens carregados
     } finally {
       setLoadingMore(false);
     }
@@ -219,32 +231,40 @@ export default function MultiStoreCatalogSection({
   const storeOptions = useMemo(() => {
     const source = serverStoreCounts ?? catalogMeta?.stores ?? [];
     const totalAll = source.reduce((s, r) => s + (r.count || 0), 0) || totalCount;
-    return [
-      { name: 'Todas', count: totalAll },
-      ...source,
-    ];
+    return [{ name: 'Todas', count: totalAll }, ...source];
   }, [serverStoreCounts, catalogMeta, totalCount]);
 
   const categoryOptions = useMemo(() => {
     const source = serverCategoryCounts ?? catalogMeta?.categories ?? [];
-    return [
-      { name: 'Todas', count: totalCount },
-      ...source.slice(0, 14),
-    ];
+    const totalAll = source.reduce((s, r) => s + (r.count || 0), 0) || totalCount;
+    return [{ name: 'Todas', count: totalAll }, ...source];
   }, [serverCategoryCounts, catalogMeta, totalCount]);
+
+  const activeCommunityGroup = useMemo(() => {
+    if (categoryFilter === 'Todas') return null;
+    const list = communityGroups.length ? communityGroups : SITE_CONFIG.communityGroups;
+    return list.find((g) => g.name === categoryFilter) || null;
+  }, [categoryFilter, communityGroups]);
+
+  const activePartnerStoreObj = useMemo(() => {
+    if (storeFilter === 'Todas') return null;
+    return partnerStores.find(
+      (s) => s.catalogStoreName === storeFilter || s.name === storeFilter
+    ) || null;
+  }, [storeFilter, partnerStores]);
 
   const remainingCount = Math.max(0, totalCount - (serverItems?.length || visibleItems.length));
 
   return (
-    <section id="ofertas" aria-label="Ofertas em destaque" className="space-y-5">
-      {/* Cabeçalho clean + filtros discretos em linha */}
+    <section id="ofertas" aria-label="Ofertas por categoria" className="space-y-5">
+      {/* Cabeçalho + filtros de loja e ordenação */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">
-            Ofertas selecionadas
+            Catálogo completo por categoria
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            {totalCount.toLocaleString('pt-BR')} produtos disponíveis com link oficial
+            {totalCount.toLocaleString('pt-BR')} produtos verificados com link oficial + grupo da categoria
             {lastUpdatedAt && !Number.isNaN(Date.parse(lastUpdatedAt))
               ? ` • Atualizado às ${new Date(lastUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
               : ''}
@@ -256,8 +276,8 @@ export default function MultiStoreCatalogSection({
             aria-label="Filtrar por loja"
             value={storeFilter}
             onChange={(e) => {
-              setStoreFilter(e.target.value);
-              setCategoryFilter('Todas');
+              onStoreFilterChange?.(e.target.value);
+              onCategoryFilterChange?.('Todas');
             }}
             className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
           >
@@ -284,37 +304,98 @@ export default function MultiStoreCatalogSection({
         </div>
       </div>
 
-      {/* Trilha única horizontal de categorias (clean, sem ocupar 3 linhas) */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-        {categoryOptions.map((cat) => (
-          <button
-            key={cat.name}
-            type="button"
-            onClick={() => setCategoryFilter(cat.name)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
-              categoryFilter === cat.name
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-            }`}
-          >
-            {cat.name}
-          </button>
-        ))}
+      {/* Abas limpas das 5 Categorias Oficiais da Comunidade (zero duplicatas!) */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar horizontal-fade-scroller pb-1">
+        {categoryOptions.map((cat) => {
+          const isSelected = categoryFilter === cat.name;
+          return (
+            <button
+              key={cat.name}
+              type="button"
+              onClick={() => onCategoryFilterChange?.(cat.name)}
+              className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors inline-flex items-center gap-1.5 ${
+                isSelected
+                  ? 'bg-[#090D1A] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-950'
+              }`}
+            >
+              <span>{cat.name === 'Todas' ? 'Todas as categorias' : cat.name}</span>
+              {Number(cat.count) > 0 && (
+                <span className={`text-[10px] ${isSelected ? 'text-amber-300' : 'text-slate-400'}`}>
+                  {Number(cat.count).toLocaleString('pt-BR')}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Grade de produtos com respiro generoso */}
+      {/* Faixa contextual quando uma loja ou categoria está filtrada */}
+      {(activeCommunityGroup || activePartnerStoreObj) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-slate-700">
+            {activePartnerStoreObj && (
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                Loja filtrada: <strong className="text-slate-950">{storeFilter}</strong>
+                <button
+                  type="button"
+                  onClick={() => onStoreFilterChange?.('Todas')}
+                  aria-label="Limpar filtro de loja"
+                  className="p-0.5 rounded-full hover:bg-slate-200 text-slate-500"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+            {activeCommunityGroup && (
+              <span className="text-slate-600">
+                Quer receber as melhores quedas de preço de{' '}
+                <strong className="text-slate-900">{activeCommunityGroup.name}</strong> direto no celular?
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activePartnerStoreObj && (
+              <a
+                href={activePartnerStoreObj.url}
+                target="_blank"
+                rel="noopener noreferrer sponsored"
+                data-affiliate-network={activePartnerStoreObj.network}
+                className="inline-flex items-center gap-1 rounded-full bg-white border border-slate-300 hover:border-[#FF7A00] text-slate-800 px-3.5 py-1.5 font-bold transition-colors"
+              >
+                <span>Ir para {activePartnerStoreObj.name}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {activeCommunityGroup && (
+              <a
+                href={activeCommunityGroup.inviteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3.5 py-1.5 font-bold transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Entrar no grupo {activeCommunityGroup.shortName}</span>
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Grade de produtos */}
       {loadingPage && !serverItems ? (
         <div className="py-16 text-center">
           <RefreshCw className="w-6 h-6 text-[#FF7A00] animate-spin mx-auto mb-2" />
           <p className="text-xs text-slate-500">Carregando catálogo completo...</p>
         </div>
       ) : visibleItems.length === 0 ? (
-        <div className="py-16 text-center rounded-2xl border border-slate-200 bg-slate-50/50">
+        <div className="py-14 text-center rounded-2xl border border-slate-200 bg-slate-50/50 px-4">
           <p className="text-sm font-semibold text-slate-700">
-            Nenhum produto encontrado para essa busca.
+            Nenhum item exato no catálogo local para essa busca.
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            Tente outro termo ou mude o filtro de loja acima.
+            Use os botões de busca direta nas lojas oficiais acima — todos já carregam o link oficial do PreçoSmart!
           </p>
         </div>
       ) : (

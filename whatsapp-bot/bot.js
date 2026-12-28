@@ -4630,11 +4630,45 @@ async function dispatchTestOfferPerCategory() {
 let cmdTriggerTimer = null;
 const CMD_TRIGGER_PATH = path.join(__dirname, 'logs', 'cmd.trigger');
 
+async function exportCommunityInviteLinks() {
+  if (!isConnected || !waSocket) return null;
+  const cfg = defaultCategoryCoordinator.getConfig();
+  const out = { exportedAt: new Date().toISOString(), mainVip: null, communityHubs: [], categories: {} };
+  const tryInvite = async (jid) => {
+    if (!jid) return null;
+    try {
+      const code = await waSocket.groupInviteCode(jid);
+      return code ? `https://chat.whatsapp.com/${code}` : null;
+    } catch (e) {
+      return `ERR:${e?.message || 'forbidden'}`;
+    }
+  };
+  if (cfg.mainVipJid) out.mainVip = { jid: cfg.mainVipJid, inviteUrl: await tryInvite(cfg.mainVipJid) };
+  for (const hub of cfg.communityHubJids || []) {
+    out.communityHubs.push({ jid: hub, inviteUrl: await tryInvite(hub) });
+  }
+  for (const ag of cfg.categoryAgents || []) {
+    out.categories[ag.id] = {
+      id: ag.id,
+      name: ag.name,
+      jid: ag.jid,
+      inviteUrl: await tryInvite(ag.jid)
+    };
+  }
+  const dest = path.join(__dirname, 'logs', 'community_invites.json');
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, JSON.stringify(out, null, 2), 'utf8');
+  logEntry('INVITES_EXPORTED', `Links da comunidade exportados em logs/community_invites.json (${Object.keys(out.categories).length} categorias)`);
+  return out;
+}
+
 function executeConsoleCommand(rawCmd) {
   const cmd = String(rawCmd || '').trim().toLowerCase();
   if (!cmd) return;
   if (cmd === 'testar-categorias' || cmd === '/testarcategorias' || cmd === '/testar-categorias') {
     dispatchTestOfferPerCategory().catch((err) => logEntry('ERROR', `Erro no teste console: ${err.message}`));
+  } else if (cmd === 'export-invites') {
+    exportCommunityInviteLinks().catch((err) => logEntry('ERROR', `Erro ao exportar convites: ${err.message}`));
   } else if (cmd === 'status') {
     logEntry('STATUS', `connected=${isConnected} queue=${dispatchQueue.length} catAgents=${defaultCategoryCoordinator.getStatus().activeCategoryAgents}`);
   }

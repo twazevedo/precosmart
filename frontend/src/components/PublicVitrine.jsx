@@ -2,24 +2,31 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { RefreshCw, AlertCircle } from 'lucide-react';
 import { SITE_CONFIG } from '../config/siteConfig';
 import VitrineHero from './vitrine/VitrineHero';
+import SmartAffiliateSearchPanel from './vitrine/SmartAffiliateSearchPanel';
 import PartnerStoresStrip from './vitrine/PartnerStoresStrip';
+import HotDealsSection from './vitrine/HotDealsSection';
+import MultiStoreCatalogSection from './vitrine/MultiStoreCatalogSection';
+import CommunityGroupsSection from './vitrine/CommunityGroupsSection';
 import ActiveCouponsSection from './vitrine/ActiveCouponsSection';
 import ShopeeDepartmentsSection from './vitrine/ShopeeDepartmentsSection';
-import MultiStoreCatalogSection from './vitrine/MultiStoreCatalogSection';
 import ComplianceFooter from './vitrine/ComplianceFooter';
 import { fetchVitrinePayload } from '../utils/vitrineClient';
+import { extractUrlFromInput } from '../utils/affiliateSearchEngine';
 
-const AUTO_POLL_MS = 3 * 60 * 1000; // Atualiza as ofertas silenciosamente a cada 3 minutos
+const AUTO_POLL_MS = 3 * 60 * 1000;
 
 /**
- * Vitrine Web Clean do PreçoSmart — ordem pensada como loja real com auto-atualização silenciosa:
- * Banner -> Lojas Parceiras -> Ofertas Selecionadas -> Cupons -> Shopee -> Transparência
+ * Vitrine Web Organizada do PreçoSmart (Especial Virada / Saldão de Ano Novo):
+ * Hero + Busca/Conversor de Links -> Lojas Parceiras (filtra catálogo) -> Ofertas Quentes
+ * -> Catálogo nas 5 Categorias Oficiais -> Comunidade WhatsApp -> Cupons -> Shopee -> Transparência
  */
 export default function PublicVitrine({ onShowToast }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [storeFilter, setStoreFilter] = useState('Todas');
+  const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [refreshKey, setRefreshKey] = useState(0);
   const lastFetchedRef = useRef(0);
 
@@ -42,7 +49,6 @@ export default function PublicVitrine({ onShowToast }) {
   useEffect(() => {
     loadVitrine();
 
-    // Auto-atualização silenciosa em segundo plano (3 min) + ao voltar para a aba do site
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadVitrine({ silent: true });
@@ -63,6 +69,42 @@ export default function PublicVitrine({ onShowToast }) {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [loadVitrine]);
+
+  const scrollToSection = useCallback((sectionId) => {
+    const el = document.getElementById(sectionId);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
+  const handleSelectPartnerStore = useCallback(
+    (storeName) => {
+      setStoreFilter(storeName);
+      setCategoryFilter('Todas');
+      if (storeName !== 'Todas') scrollToSection('ofertas');
+    },
+    [scrollToSection]
+  );
+
+  const handleFilterCategoryFromCommunity = useCallback(
+    (categoryName) => {
+      setStoreFilter('Todas');
+      setCategoryFilter(categoryName);
+      scrollToSection('ofertas');
+    },
+    [scrollToSection]
+  );
+
+  const handleSearchSubmit = useCallback(
+    (term) => {
+      const t = String(term || '').trim();
+      if (!t) return;
+      if (extractUrlFromInput(t)) {
+        scrollToSection('conversor-link');
+      } else {
+        scrollToSection('ofertas');
+      }
+    },
+    [scrollToSection]
+  );
 
   if (loading && !data) {
     return (
@@ -94,24 +136,47 @@ export default function PublicVitrine({ onShowToast }) {
 
   const terabyteItems = data?.terabyte?.items || [];
   const awinItems = data?.awinDeals?.items || [];
+  const hotDealsItems = data?.liveDeals?.items || [];
   const coupons = data?.coupons?.items || [];
   const partnerStores = data?.partnerStores || [];
   const shopeeCategories = data?.shopeeCategories?.categories || [];
+  const communityGroups =
+    Array.isArray(data?.communityGroups) && data.communityGroups.length
+      ? data.communityGroups
+      : SITE_CONFIG.communityGroups;
 
   const totalCatalogCount =
     data?.catalogMeta?.totalProducts ?? terabyteItems.length + awinItems.length;
 
+  // Se o usuário colou um link na busca, não deixa o catálogo vazio filtrando pela URL crua
+  const catalogSearchTerm = extractUrlFromInput(searchTerm) ? '' : searchTerm;
+
   return (
-    <div className="space-y-12 sm:space-y-14">
+    <div className="space-y-10 sm:space-y-12">
       <VitrineHero
         vipInviteUrl={data?.vipInviteUrl}
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
+        onSearchSubmit={handleSearchSubmit}
         totalOffers={totalCatalogCount}
       />
 
+      <SmartAffiliateSearchPanel
+        searchTerm={searchTerm}
+        communityGroups={communityGroups}
+        onCopyNotify={(msg) => onShowToast && onShowToast(msg)}
+      />
+
       {SITE_CONFIG.sections.partnerStores && (
-        <PartnerStoresStrip stores={partnerStores} />
+        <PartnerStoresStrip
+          stores={partnerStores}
+          activeStore={storeFilter}
+          onSelectStore={handleSelectPartnerStore}
+        />
+      )}
+
+      {SITE_CONFIG.sections.hotDeals && (
+        <HotDealsSection items={hotDealsItems} searchTerm={catalogSearchTerm} />
       )}
 
       {SITE_CONFIG.sections.multiStoreCatalog && (
@@ -119,29 +184,49 @@ export default function PublicVitrine({ onShowToast }) {
           terabyteItems={terabyteItems}
           awinItems={awinItems}
           catalogMeta={data?.catalogMeta}
-          searchTerm={searchTerm}
+          partnerStores={partnerStores}
+          communityGroups={communityGroups}
+          storeFilter={storeFilter}
+          onStoreFilterChange={setStoreFilter}
+          categoryFilter={categoryFilter}
+          onCategoryFilterChange={setCategoryFilter}
+          searchTerm={catalogSearchTerm}
           refreshKey={refreshKey}
           lastUpdatedAt={data?.freshness?.liveSyncedAt || data?.updatedAt}
         />
       )}
 
-      {SITE_CONFIG.sections.activeCoupons && (
-        <ActiveCouponsSection
-          coupons={coupons}
-          searchTerm={searchTerm}
-          onCopyNotify={(msg) => onShowToast && onShowToast(msg)}
+      {SITE_CONFIG.sections.communityGroups && (
+        <CommunityGroupsSection
+          groups={communityGroups}
+          vipInviteUrl={data?.vipInviteUrl}
+          onFilterCategory={handleFilterCategoryFromCommunity}
         />
+      )}
+
+      {SITE_CONFIG.sections.activeCoupons && (
+        <div className="vitrine-below-fold">
+          <ActiveCouponsSection
+            coupons={coupons}
+            searchTerm={catalogSearchTerm}
+            onCopyNotify={(msg) => onShowToast && onShowToast(msg)}
+          />
+        </div>
       )}
 
       {SITE_CONFIG.sections.shopeeDepartments && (
-        <ShopeeDepartmentsSection
-          categories={shopeeCategories}
-          searchTerm={searchTerm}
-        />
+        <div className="vitrine-below-fold">
+          <ShopeeDepartmentsSection
+            categories={shopeeCategories}
+            searchTerm={catalogSearchTerm}
+          />
+        </div>
       )}
 
       {SITE_CONFIG.sections.complianceFooter && (
-        <ComplianceFooter linkAudit={data?.linkAudit} updatedAt={data?.updatedAt} />
+        <div className="vitrine-below-fold">
+          <ComplianceFooter linkAudit={data?.linkAudit} updatedAt={data?.updatedAt} />
+        </div>
       )}
     </div>
   );

@@ -1,75 +1,86 @@
 import React, { useState } from 'react';
-import { Search, MessageCircle, X, Snowflake } from 'lucide-react';
+import { Search, MessageCircle, X, Sparkles, Link2 } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
+import { extractUrlFromInput } from '../../utils/affiliateSearchEngine';
 
-const NATAL_FLAKES = [
-  { left: '54%', size: 4, delay: '0s', dur: '11s' },
-  { left: '63%', size: 3, delay: '2.5s', dur: '13s' },
-  { left: '72%', size: 5, delay: '1.2s', dur: '10s' },
-  { left: '80%', size: 3, delay: '4.1s', dur: '14s' },
-  { left: '87%', size: 4, delay: '0.6s', dur: '12s' },
-  { left: '93%', size: 3, delay: '3.2s', dur: '11.5s' },
-  { left: '45%', size: 2.5, delay: '5.5s', dur: '15s' },
-  { left: '76%', size: 2.5, delay: '6.2s', dur: '12.5s' },
+const VIRADA_SPARKLES = [
+  { left: '56%', top: '18%', size: 5, delay: '0s', dur: '3.2s' },
+  { left: '66%', top: '34%', size: 4, delay: '0.9s', dur: '3.8s' },
+  { left: '74%', top: '15%', size: 6, delay: '1.4s', dur: '2.9s' },
+  { left: '82%', top: '42%', size: 4, delay: '0.4s', dur: '4.1s' },
+  { left: '89%', top: '22%', size: 5, delay: '1.8s', dur: '3.4s' },
+  { left: '92%', top: '65%', size: 4, delay: '2.1s', dur: '3.7s' },
+  { left: '62%', top: '72%', size: 3.5, delay: '1.1s', dur: '4.3s' },
+  { left: '79%', top: '78%', size: 5, delay: '0.6s', dur: '3.5s' },
 ];
 
 /**
- * Banner principal clean e minimalista (estilo loja moderna):
- * - Usa o banner widescreen editado no Photoshop 2025 em `/images/hero-banner-natal.jpg`
- * - Título direto, subtítulo curto, busca única e botão principal Grupo VIP
- * - Quando theme === 'natal', adiciona apenas um leve charme de neve e brilho dourado/bordô
+ * Banner principal clean (Especial Virada / Saldão de Ano Novo):
+ * - LCP image com `fetchpriority="high"` (sem loading="lazy") seguindo Modern Web Guidance
+ * - Busca inteligente única que aceita NOME do produto OU LINK colado (inclusive link de concorrente)
  */
 export default function VitrineHero({
   vipInviteUrl,
   searchTerm,
   onSearchChange,
+  onSearchSubmit,
   totalOffers = 0,
 }) {
   const { hero, logoUrl, heroBannerUrl, defaultVipInviteUrl, theme } = SITE_CONFIG;
   const [bannerError, setBannerError] = useState(false);
-  const isNatal = theme === 'natal';
+  const isVirada = theme === 'virada';
+  const hasUrlInSearch = Boolean(extractUrlFromInput(searchTerm));
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (onSearchSubmit) onSearchSubmit(searchTerm);
+  };
 
   return (
     <section
       aria-label="Banner Principal PreçoSmart"
       className={`relative overflow-hidden rounded-3xl bg-[#090D1A] text-white ${
-        isNatal ? 'ring-1 ring-amber-400/20 shadow-xl shadow-red-950/15' : ''
+        isVirada ? 'ring-1 ring-amber-400/25 shadow-xl shadow-slate-950/20' : ''
       }`}
     >
-      {/* Imagem de fundo widescreen editada no Adobe Photoshop 2025 */}
+      {/* Imagem de fundo widescreen — LCP prioritária */}
       {!bannerError && (
         <img
           src={heroBannerUrl}
           alt=""
           aria-hidden="true"
+          fetchpriority="high"
+          width="1408"
+          height="768"
           onError={() => setBannerError(true)}
           className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
         />
       )}
 
-      {/* Gradiente suave à esquerda garantindo leitura impecável */}
+      {/* Gradiente à esquerda garantindo contraste AA/AAA no texto */}
       <div
         aria-hidden="true"
         className={`absolute inset-0 ${
-          isNatal
-            ? 'bg-gradient-to-r from-[#0B0914] via-[#120A18]/85 to-transparent'
+          isVirada
+            ? 'bg-gradient-to-r from-[#090D1A] via-[#0F172A]/88 to-[#090D1A]/20'
             : 'bg-gradient-to-r from-[#090D1A] via-[#090D1A]/85 to-[#090D1A]/25'
         }`}
       />
 
-      {/* Neve sutil e esparsa apenas no banner de Natal */}
-      {isNatal && (
+      {/* Brilhos dourados sutis do Especial Virada */}
+      {isVirada && (
         <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
-          {NATAL_FLAKES.map((f, idx) => (
+          {VIRADA_SPARKLES.map((s, idx) => (
             <span
               key={idx}
-              className="natal-flake"
+              className="virada-sparkle"
               style={{
-                left: f.left,
-                width: `${f.size}px`,
-                height: `${f.size}px`,
-                animationDelay: f.delay,
-                animationDuration: f.dur,
+                left: s.left,
+                top: s.top,
+                width: `${s.size}px`,
+                height: `${s.size}px`,
+                animationDelay: s.delay,
+                animationDuration: s.dur,
               }}
             />
           ))}
@@ -79,15 +90,17 @@ export default function VitrineHero({
       <div className="relative z-10 px-6 py-10 sm:px-10 sm:py-14 lg:py-16 max-w-2xl">
         <div
           className={`flex items-center gap-2.5 text-xs font-semibold tracking-wider uppercase ${
-            isNatal ? 'text-amber-300' : 'text-orange-300'
+            isVirada ? 'text-amber-300' : 'text-orange-300'
           }`}
         >
           <img
             src={logoUrl}
             alt=""
-            className="w-5 h-5 rounded-full object-cover ring-1 ring-amber-300/40"
+            width="20"
+            height="20"
+            className="w-5 h-5 rounded-full object-cover ring-1 ring-amber-300/50"
           />
-          {isNatal && <Snowflake className="w-3.5 h-3.5 text-amber-200/90" />}
+          {isVirada && <Sparkles className="w-3.5 h-3.5 text-amber-300" />}
           <span>{hero.eyebrow}</span>
         </div>
 
@@ -99,18 +112,25 @@ export default function VitrineHero({
           {hero.subtitle}
         </p>
 
-        {/* Busca limpa integrada + CTA */}
-        <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        {/* Busca inteligente (nome ou link com substituição de afiliado) + CTA */}
+        <form
+          onSubmit={handleSubmit}
+          className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+        >
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {hasUrlInSearch ? (
+              <Link2 className="w-4 h-4 text-[#FF7A00] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            ) : (
+              <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            )}
             <input
               id="vitrine-global-search"
-              type="text"
+              type="search"
               value={searchTerm}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={hero.searchPlaceholder}
-              aria-label="Buscar ofertas, cupons e departamentos"
-              className="w-full rounded-full bg-white text-slate-900 placeholder-slate-400 pl-11 pr-9 py-3 text-sm shadow-lg focus:outline-none focus:ring-2 focus:ring-[#FF7A00]"
+              aria-label="Pesquisar produtos por nome ou colar link de loja"
+              className="w-full rounded-full bg-white text-slate-900 placeholder-slate-400 pl-11 pr-10 py-3 text-sm shadow-lg focus:outline-none focus:ring-2 focus:ring-[#FF7A00]"
             />
             {searchTerm && (
               <button
@@ -133,13 +153,17 @@ export default function VitrineHero({
             <MessageCircle className="w-4 h-4" />
             <span>{hero.ctaLabel}</span>
           </a>
-        </div>
+        </form>
 
-        {totalOffers > 0 && (
-          <p className="mt-4 text-xs text-slate-400">
-            {Number(totalOffers).toLocaleString('pt-BR')} ofertas verificadas • Links oficiais de afiliado
-          </p>
-        )}
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+          {totalOffers > 0 && (
+            <span>
+              {Number(totalOffers).toLocaleString('pt-BR')} ofertas verificadas
+            </span>
+          )}
+          <span>•</span>
+          <span>Cole qualquer link de loja ou pesquise pelo nome</span>
+        </div>
       </div>
     </section>
   );
