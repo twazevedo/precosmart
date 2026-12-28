@@ -1,6 +1,36 @@
-import React, { useRef, useState } from 'react';
-import { ArrowUpRight, ChevronLeft, ChevronRight, Flame, MessageCircle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, ChevronLeft, ChevronRight, Clock, Flame, MessageCircle } from 'lucide-react';
 import { SITE_CONFIG } from '../../config/siteConfig';
+
+const ROUND_WINDOW_MS = 15 * 60 * 1000;
+
+function parseBRLValue(str) {
+  if (typeof str === 'number') return Number.isFinite(str) ? str : 0;
+  const cleaned = String(str || '').replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+  if (cleaned.includes(',')) {
+    return parseFloat(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  }
+  return parseFloat(cleaned) || 0;
+}
+
+function formatSavingsBRL(item) {
+  const oldVal = parseBRLValue(item?.oldPrice);
+  const curVal = Number(item?.priceNum) || parseBRLValue(item?.price);
+  if (!(oldVal > curVal && curVal > 0)) return null;
+  const diff = oldVal - curVal;
+  if (diff < 5) return null;
+  return diff.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function getCountdownToNextRound() {
+  const now = Date.now();
+  const remMs = ROUND_WINDOW_MS - (now % ROUND_WINDOW_MS);
+  const totalSec = Math.max(0, Math.floor(remMs / 1000));
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
 
 /**
  * Faixa horizontal "Ofertas Quentes da Virada" (Ao vivo + maiores descontos verificados).
@@ -9,6 +39,14 @@ import { SITE_CONFIG } from '../../config/siteConfig';
 export default function HotDealsSection({ items = [], searchTerm = '' }) {
   const scrollerRef = useRef(null);
   const [failedIds, setFailedIds] = useState(() => new Set());
+  const [countdown, setCountdown] = useState(() => getCountdownToNextRound());
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setCountdown(getCountdownToNextRound());
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
 
   if (searchTerm.trim()) return null;
   const visible = items.filter((it) => Boolean(it?.imageUrl) && !failedIds.has(it.id));
@@ -28,9 +66,18 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
             <Flame className="w-4 h-4" />
             <span>Saldão em tempo real</span>
           </div>
-          <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 mt-0.5">
-            Ofertas quentes da Virada
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 mt-0.5">
+              Ofertas quentes da Virada
+            </h2>
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-bold text-amber-900 tabular-nums"
+              title="Ciclo real de verificação automática da vitrine a cada 15 minutos"
+            >
+              <Clock className="w-3.5 h-3.5 text-[#FF7A00] shrink-0" />
+              <span>Próxima rodada em {countdown}</span>
+            </span>
+          </div>
         </div>
 
         <div className="hidden sm:flex items-center gap-2 shrink-0">
@@ -60,6 +107,7 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
         {visible.map((item) => {
           const groupUrl = item.communityInviteUrl || SITE_CONFIG.defaultVipInviteUrl;
           const groupLabel = item.communityShortName || 'Grupo VIP';
+          const savingsLabel = formatSavingsBRL(item);
 
           return (
             <article
@@ -124,6 +172,11 @@ export default function HotDealsSection({ items = [], searchTerm = '' }) {
                       </span>
                     )}
                   </div>
+                  {savingsLabel && (
+                    <span className="inline-flex items-center rounded-md bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800 whitespace-nowrap">
+                      Economize {savingsLabel}
+                    </span>
+                  )}
 
                   <a
                     href={item.affiliateUrl}

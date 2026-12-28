@@ -11,6 +11,7 @@ const { getActivePromoEvent } = require('./configLoader');
 
 const brl = (v) => (!v || isNaN(v)) ? 'R$ 0,00' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const now  = ()  => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+const nowTimeBR = () => new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
 const pct  = (v) => `${Math.round(v)}%`;
 
 function sanitizeForWhatsApp(text) {
@@ -76,7 +77,7 @@ ${proofParts.join(' • ')}${scoreBadge}
 👇 *GARANTA COM DESCONTO AGORA:*
 🔗 ${url}
 
-⏳ _Estoque promocional limitado — pode subir a qualquer momento!_`;
+⚡ *Radar PreçoSmart às ${nowTimeBR()}* • Preço dinâmico — pode mudar na loja a qualquer momento!`;
 }
 
 /** ── Resumo matinal (texto simples, sem foto) ─────────────────────────────── */
@@ -143,18 +144,77 @@ Aqui no *Grupo VIP PreçoSmart* a entrada é *100% GRATUITA* e todo dia saem ach
 💚 _Quanto mais gente no grupo, mais ofertas exclusivas e cupons a gente consegue liberar!_`;
 }
 
-/** ── Enquete Diária Interativa (WhatsApp Poll nativo) ──────────────────────── */
-function buildDailyEngagementPoll() {
-  return {
-    name: '🔥 O que você quer garimpar hoje no PreçoSmart?',
-    values: [
-      '🛍️ Achadinhos Shopee até R$ 39',
-      '🟡 Ofertas Mercado Livre Full',
-      '📦 Achados Amazon Prime (Frete Grátis)',
-      '🎁 Presentes de Natal até R$ 50'
-    ],
-    selectableCount: 1
-  };
+/** ── Enquete Diária Interativa (WhatsApp Poll nativo — 5 temas rotativos) ─── */
+function buildDailyEngagementPoll(nowDate = new Date()) {
+  const polls = [
+    {
+      name: '🔥 O que você quer que a gente garimpe hoje?',
+      values: [
+        '🛍️ Achadinhos Virais até R$ 49',
+        '🖥️ Hardware & PC Gamer',
+        '👟 Tênis & Moda Esportiva',
+        '🏠 Casa, Stanley & Eletros'
+      ],
+      selectableCount: 1
+    },
+    {
+      name: '⚡ Duelo da Virada: qual oferta relâmpago você prefere agora?',
+      values: [
+        '💥 Cupom de Desconto Forte',
+        '🪙 Achadinho barato na Shopee',
+        '🎮 Placa de Vídeo / Monitor',
+        '🧴 Perfume & Beleza'
+      ],
+      selectableCount: 1
+    },
+    {
+      name: '💸 Qual faixa de preço você compra na hora quando vê desconto?',
+      values: [
+        '🪙 Até R$ 49 (achadinho rápido)',
+        '🏷️ R$ 50 a R$ 199',
+        '🔥 R$ 200 a R$ 699',
+        '🚀 Acima de R$ 700 (só se despencar)'
+      ],
+      selectableCount: 1
+    },
+    {
+      name: '🏪 De qual loja você quer cupom relâmpago hoje?',
+      values: [
+        '🟠 Shopee / AliExpress',
+        '📦 Amazon / Mercado Livre',
+        '🧡 Terabyte / KaBuM!',
+        '👟 Nike / Puma / Mizuno / C&A'
+      ],
+      selectableCount: 1
+    },
+    {
+      name: '🎯 Qual alerta VIP você não quer perder esta semana?',
+      values: [
+        '⚡ Ofertas Relâmpago (menor preço)',
+        '🎟️ Cupons antes de esgotar',
+        '🎮 Kits Upgrade & Periféricos',
+        '🎁 Achados virais abaixo de R$ 39'
+      ],
+      selectableCount: 1
+    }
+  ];
+
+  const startOfYear = new Date(Date.UTC(nowDate.getUTCFullYear(), 0, 0));
+  const dayOfYear = Math.floor((nowDate.getTime() - startOfYear.getTime()) / 86400000);
+  const idx = Math.abs(dayOfYear) % polls.length;
+  return polls[idx];
+}
+
+/** ── Aviso de Rodada Relâmpago VIP (Exclusividade + Urgência Real) ──────────── */
+function buildFlashRoundAnnouncement(label = 'RODADA RELÂMPAGO VIP') {
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || process.env.SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
+  return `🚨 *${label} COMEÇOU AGORA!* ⚡
+🕒 _Abertura em ${nowTimeBR()} (horário de Brasília)_
+
+Selecionamos as quedas reais e os cupons com prazo mais curto para sair *primeiro aqui no Grupo VIP* — antes de virar o preço ou encerrar o limite de resgates nas lojas.
+
+💡 _Ative as notificações do grupo para ver na hora que cair!_
+🌐 *Acompanhe também os destaques ao vivo:* ${siteUrl}/#destaques`;
 }
 
 /** ── Flash Sale (vai junto à foto do produto) ─────────────────────────────── */
@@ -182,7 +242,7 @@ ${priceLine}${instructions}
 👇 *GARANTA O SEU AGORA:*
 🔗 ${url}
 
-⏳ _Oferta relâmpago — preço sobe assim que acabar o lote!_`;
+⚡ *Radar PreçoSmart às ${nowTimeBR()}* • Preço dinâmico — pode mudar na loja a qualquer momento!`;
 }
 
 // Mantém compatibilidade com chamadas existentes no bot.js
@@ -237,6 +297,7 @@ module.exports = {
   buildWelcomeMessage,
   buildGroupInviteMessage,
   buildDailyEngagementPoll,
+  buildFlashRoundAnnouncement,
   buildOfferMessage,
   buildFlashSaleMessage,
   buildTikTokShowcaseMessage,

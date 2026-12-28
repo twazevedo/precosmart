@@ -66,6 +66,7 @@ const {
   buildWelcomeMessage,
   buildGroupInviteMessage,
   buildDailyEngagementPoll,
+  buildFlashRoundAnnouncement,
   buildFlashSaleMessage,
   buildTikTokShowcaseMessage,
   buildTikTokProductMessage
@@ -2825,6 +2826,41 @@ function setupCronJobs() {
   addCron(crons.lunchOffer || '0 12 * * *', () => {
     enqueueScheduledOffer('12h', () => getProductByCategories(['Smartphones', 'E-readers & Tablets', 'Smartwatches', 'Saúde & Beleza', 'Supermercado']));
   });
+
+  // 12:30 e 19:00 — Rodada Relâmpago VIP (exclusividade + urgência real + 1 oferta prioritária)
+  const scheduleFlashRound = (label, cronTag) => async () => {
+    if (!isConnected || !isAutoPilotActive || isNightQuietHours()) return;
+    dispatchQueue.enqueue({
+      type: 'text',
+      text: buildFlashRoundAnnouncement(label),
+      title: label,
+      source: cronTag,
+      skipDedup: true,
+      skipQualityGate: true,
+      allowOwnInvite: true
+    });
+    try {
+      const topDeal = await pickNextMultiCatalogCandidate();
+      if (topDeal && (topDeal.text || topDeal.formattedText || topDeal.caption)) {
+        dispatchQueue.enqueue({
+          type: topDeal.imageUrl ? 'image' : 'text',
+          imageUrl: topDeal.imageUrl || null,
+          text: topDeal.text || topDeal.formattedText || topDeal.caption,
+          title: topDeal.title,
+          store: topDeal.store,
+          url: topDeal.url || topDeal.affiliateUrl,
+          canonicalIds: topDeal.rawUrl ? [extractCanonicalId(topDeal.rawUrl)].filter(Boolean) : [],
+          keyword: topDeal.title,
+          source: `${cronTag}_DEAL`,
+          _rotationMeta: topDeal._rotationMeta || null
+        }, { priority: true });
+      }
+    } catch (err) {
+      logEntry('WARN', `Erro ao selecionar oferta prioritária (${cronTag}): ${err.message}`);
+    }
+  };
+  addCron(crons.flashRound12h30 || '30 12 * * *', scheduleFlashRound('RODADA RELÂMPAGO DO ALMOÇO', 'CRON_12h30_FLASH_ROUND'));
+  addCron(crons.flashRound19h || '0 19 * * *', scheduleFlashRound('RODADA RELÂMPAGO DA NOITE', 'CRON_19h_FLASH_ROUND'));
 
   // 13:00 — Boletim Diário de Cupons Ativos AWIN (somente cupons válidos com código!)
   addCron(crons.dailyVoucherBulletin || '0 13 * * *', () => {

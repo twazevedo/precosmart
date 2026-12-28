@@ -147,13 +147,35 @@ function getActiveAwinVouchers({ now = new Date(), storeFilter = null, limit = 8
   return picked;
 }
 
+function formatRemainingCountdown(endsAtIso, nowMs = Date.now(), expiryLabel = '') {
+  if (!endsAtIso) return expiryLabel ? `_(até ${expiryLabel})_` : '';
+  const endMs = Date.parse(endsAtIso);
+  if (!Number.isFinite(endMs)) return expiryLabel ? `_(até ${expiryLabel})_` : '';
+  const diffMs = endMs - nowMs;
+  if (diffMs <= 0) return '';
+  const totalMinutes = Math.floor(diffMs / 60000);
+  if (totalMinutes < 24 * 60) {
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    return `🚨 *Expira em ${hours}h${mins > 0 ? ` ${mins}min` : ''}!*`;
+  }
+  if (totalMinutes < 72 * 60) {
+    const days = Math.floor(totalMinutes / (24 * 60));
+    const remHours = Math.floor((totalMinutes % (24 * 60)) / 60);
+    return `⏳ *Últimos ${days}d ${remHours}h*`;
+  }
+  return expiryLabel ? `_(até ${expiryLabel})_` : '';
+}
+
 function buildVoucherBulletinMessage({ storeFilter = null, limit = 8, now = new Date(), env = process.env } = {}) {
   const vouchers = getActiveAwinVouchers({ now, storeFilter, limit, env });
   if (vouchers.length === 0) return null;
 
+  const nowMs = now.getTime();
   const titleSuffix = storeFilter ? ` — ${String(storeFilter).toUpperCase()}` : '';
   const blocks = vouchers.map((v, i) => {
-    const exp = v.expiryLabel ? ` _(até ${v.expiryLabel})_` : '';
+    const countdown = formatRemainingCountdown(v.endsAt, nowMs, v.expiryLabel);
+    const exp = countdown ? ` ${countdown}` : '';
     return (
       `*${i + 1}. ${v.store}*${exp}\n` +
       `🎟️ Cupom: \`${v.code}\`\n` +
@@ -163,10 +185,10 @@ function buildVoucherBulletinMessage({ storeFilter = null, limit = 8, now = new 
   }).join('\n\n');
 
   return (
-    `🎟️ *BOLETIM DE CUPONS ATIVOS DE HOJE${titleSuffix} — PREÇOSMART!* 🔥\n\n` +
+    `🎟️ *CUPONS ATIVOS COM PRAZO REAL${titleSuffix} — PREÇOSMART!* ⚡\n\n` +
     `_Toque no código do cupom para copiar e aplique direto no carrinho pelo link oficial:_\n\n` +
     `${blocks}\n\n` +
-    `⏳ _Cupons com limite de uso — aproveite antes de esgotar!_`
+    `⚠️ _O limite de resgates da loja pode encerrar o cupom antes da data de validade!_`
   );
 }
 
@@ -174,5 +196,6 @@ module.exports = {
   getActiveAwinVouchers,
   buildVoucherBulletinMessage,
   ensureAwinAffiliateUrl,
-  parseVoucherDateMs
+  parseVoucherDateMs,
+  formatRemainingCountdown
 };
