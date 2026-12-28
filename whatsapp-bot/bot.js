@@ -232,6 +232,8 @@ function readFreshBackendBrandDeals(maxAgeMs = 25 * 60 * 1000, maxItems = 2) {
 let sharp = null;
 try {
   sharp = require('sharp');
+  sharp.cache(false);
+  sharp.concurrency(1);
 } catch (e) {
   console.warn('[WARN] sharp não disponível para processamento de imagem:', e.message);
 }

@@ -64,7 +64,7 @@ test('3. Agente 07 (SEO & Hashtags) gera tags dinâmicas por nicho/marca mantend
   assert.ok(tags.length <= 10);
 });
 
-test('4. Agente 04 (Card Studio 4:5) renderiza JPEG baseline sRGB 1080×1350 válido', async () => {
+test('4. Agente 04 (Card Studio 4:5) renderiza JPEG baseline sRGB 800×1000 válido', async () => {
   const fakeProduct = await sharp({
     create: { width: 600, height: 600, channels: 3, background: { r: 245, g: 245, b: 245 } }
   })
@@ -89,8 +89,8 @@ test('4. Agente 04 (Card Studio 4:5) renderiza JPEG baseline sRGB 1080×1350 vá
   assert.ok(res.bytes > 10000);
   const meta = await sharp(res.buffer).metadata();
   assert.equal(meta.format, 'jpeg');
-  assert.equal(meta.width, 1080);
-  assert.equal(meta.height, 1350);
+  assert.equal(meta.width, CARD_W);
+  assert.equal(meta.height, CARD_H);
   assert.equal(res.storeLabel, 'SHOPEE OFICIAL');
 });
 

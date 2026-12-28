@@ -10,20 +10,31 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const axios = require('axios');
 
-// Configura Fontconfig local ANTES de carregar Sharp/libvips para garantir fontes nítidas no Linux/KataBump
+// Configura Fontconfig com caminho absoluto em tmpdir ANTES de carregar Sharp/libvips (zero warning no Linux)
 const BUNDLED_FONTS_DIR = path.join(__dirname, 'assets', 'fonts');
-const BUNDLED_FONTS_CONF = path.join(BUNDLED_FONTS_DIR, 'fonts.conf');
-if (fs.existsSync(BUNDLED_FONTS_CONF) && !process.env.FONTCONFIG_FILE) {
-  process.env.FONTCONFIG_FILE = BUNDLED_FONTS_CONF;
-  process.env.FONTCONFIG_PATH = BUNDLED_FONTS_DIR;
+if (fs.existsSync(BUNDLED_FONTS_DIR) && !process.env.FONTCONFIG_FILE) {
+  try {
+    const runtimeConf = path.join(os.tmpdir(), 'precosmart-fontconfig.conf');
+    const dirXml = BUNDLED_FONTS_DIR.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const cacheDir = path.join(os.tmpdir(), 'fontconfig-precosmart').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    fs.writeFileSync(
+      runtimeConf,
+      `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n  <dir>${dirXml}</dir>\n  <cachedir>${cacheDir}</cachedir>\n  <alias><family>sans-serif</family><prefer><family>Trebuchet MS</family></prefer></alias>\n</fontconfig>\n`,
+      'utf8'
+    );
+    process.env.FONTCONFIG_FILE = runtimeConf;
+  } catch (_) {}
 }
 
 let sharp = null;
 try {
   sharp = require('sharp');
+  sharp.cache(false);
+  sharp.concurrency(1);
 } catch (_) {
   sharp = null;
 }
@@ -31,9 +42,34 @@ try {
 const { isSafePublicUrlAsync, upgradeToHdImage } = require('./mirror');
 const { sanitizePublicStoreName } = require('./instagramLearningEngine');
 
-const CARD_W = 1080;
-const CARD_H = 1350;
+// 800×1000 mantém proporção exata 4:5 HD do Instagram usando 45% menos RAM em containers 308 MiB
+const CARD_W = 800;
+const CARD_H = 1000;
 const DEFAULT_BACKDROP_PATH = path.join(__dirname, 'assets', 'ig_card_backdrop.jpg');
+
+function getContainerMemoryHeadroomMb() {
+  try {
+    let limitBytes = 0;
+    if (process.platform === 'linux') {
+      for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+        if (!fs.existsSync(p)) continue;
+        const raw = fs.readFileSync(p, 'utf8').trim();
+        if (raw && raw !== 'max') {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && parsed > 0 && parsed < 1e14) {
+            limitBytes = parsed;
+            break;
+          }
+        }
+      }
+    }
+    if (!limitBytes) return Infinity;
+    const rss = process.memoryUsage().rss;
+    return Math.round((limitBytes - rss) / (1024 * 1024));
+  } catch (_) {
+    return Infinity;
+  }
+}
 
 const STORE_THEMES = [
   { rx: /shopee/i,          accent: '#EE4D2D', pillText: '#FFFFFF', priceColor: '#FF8A3D', label: 'SHOPEE OFICIAL' },
@@ -147,11 +183,18 @@ async function fetchProductBuffer(imageUrl, opts = {}) {
 }
 
 /**
- * Renderiza um Card Promocional Studio 4:5 (1080×1350 JPEG sRGB) pronto para o Instagram.
+ * Renderiza um Card Promocional Studio 4:5 (800×1000 JPEG sRGB low-RAM) pronto para o Instagram.
  */
 async function renderInstagramPromoCard(deal = {}, opts = {}) {
   if (!sharp) {
     return { ok: false, reason: 'sharp_unavailable' };
+  }
+
+  // Guarda de segurança de memória em containers Linux enxutos (ex.: 308 MiB KataBump sem swap)
+  const headroomMb = getContainerMemoryHeadroomMb();
+  const minHeadroomMb = Number(opts.minHeadroomMb ?? 48);
+  if (Number.isFinite(headroomMb) && headroomMb < minHeadroomMb) {
+    return { ok: false, reason: `low_ram_guard_${headroomMb}mb` };
   }
 
   const productBuf = await fetchProductBuffer(deal.imageUrl, opts);
@@ -175,34 +218,30 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
   const siteDisplay = stripNonBasicChars(opts.siteDisplay || 'PRECOSMART.PAGES.DEV').toUpperCase();
   const isViralDrop = discPct >= 35 || Number(deal.viralScore) >= 82;
 
-  // 1. Prepara foto do produto nítida e centralizada no palco branco (820×510)
-  let trimmedProduct = await sharp(productBuf, { failOn: 'none' })
+  // 1. Prepara foto do produto nítida em baixa memória (escala 800/1080 -> 563×330)
+  let trimmedProduct = await sharp(productBuf, { failOn: 'none', sequentialRead: true })
     .rotate()
     .flatten({ background: '#ffffff' })
+    .resize(620, 620, { fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 92 })
     .toBuffer();
   try {
-    const t = await sharp(trimmedProduct).trim({ threshold: 16 }).toBuffer();
+    const t = await sharp(trimmedProduct, { sequentialRead: true }).trim({ threshold: 16 }).toBuffer();
     const m = await sharp(t).metadata();
-    if (m.width >= 80 && m.height >= 80) trimmedProduct = t;
+    if (m.width >= 60 && m.height >= 60) trimmedProduct = t;
   } catch (_) {}
 
-  const prodLayer = await sharp(trimmedProduct)
-    .resize(760, 445, { fit: 'contain', background: '#ffffff' })
-    .sharpen({ sigma: 0.7 })
-    .png()
+  const prodLayer = await sharp(trimmedProduct, { sequentialRead: true })
+    .resize(563, 330, { fit: 'contain', background: '#ffffff' })
+    .sharpen({ sigma: 0.65 })
+    .jpeg({ quality: 92 })
     .toBuffer();
 
-  // 2. Carrega backdrop studio AAA se disponível (ou gradiente navy de alta qualidade)
+  // 2. Base direta sem PNG intermediário (economiza ~20 MiB de RAM)
   const backdropPath = opts.backdropPath || DEFAULT_BACKDROP_PATH;
-  let baseLayer;
-  if (fs.existsSync(backdropPath)) {
-    baseLayer = await sharp(backdropPath)
-      .resize(CARD_W, CARD_H, { fit: 'cover' })
-      .modulate({ brightness: 0.92, saturation: 1.08 })
-      .png()
-      .toBuffer();
-  } else {
-    baseLayer = Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+  const basePipeline = fs.existsSync(backdropPath)
+    ? sharp(backdropPath, { sequentialRead: true }).resize(CARD_W, CARD_H, { fit: 'cover' })
+    : sharp(Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" stop-color="#070B16"/>
@@ -218,15 +257,14 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
           <stop offset="100%" stop-color="#EC4899" stop-opacity="0"/>
         </radialGradient>
       </defs>
-      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#bg)"/>
-      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#g1)"/>
-      <rect width="${CARD_W}" height="${CARD_H}" fill="url(#g2)"/>
-    </svg>`);
-  }
+      <rect width="1080" height="1350" fill="url(#bg)"/>
+      <rect width="1080" height="1350" fill="url(#g1)"/>
+      <rect width="1080" height="1350" fill="url(#g2)"/>
+    </svg>`));
 
-  // 3. Camada principal de UI (moldura, topo, palco branco, título, card de preço e barra CTA)
+  // 3. Camada principal de UI em viewBox 1080×1350 renderizada direto em 800×1000
   const fontFam = 'Trebuchet MS, sans-serif';
-  const mainSvg = Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+  const mainSvg = Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="frameStroke" x1="0%" y1="0%" x2="100%" y2="100%">
         <stop offset="0%" stop-color="#FF7A00" stop-opacity="0.65"/>
@@ -244,7 +282,7 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     </defs>
 
     <!-- Moldura glass escura -->
-    <rect x="34" y="34" width="${CARD_W - 68}" height="${CARD_H - 68}" rx="38" fill="#070C18" fill-opacity="0.58" stroke="url(#frameStroke)" stroke-width="3"/>
+    <rect x="34" y="34" width="1012" height="1282" rx="38" fill="#070C18" fill-opacity="0.58" stroke="url(#frameStroke)" stroke-width="3"/>
 
     <!-- Cabeçalho: Marca à esquerda + Selo da Loja à direita -->
     <circle cx="96" cy="96" r="22" fill="#FF7A00" fill-opacity="0.18" stroke="#FF7A00" stroke-width="2.5"/>
@@ -288,9 +326,9 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     <text x="540" y="1296" text-anchor="middle" font-family="${fontFam}" font-size="20" font-weight="400" fill="#94A3B8">Divulgação como afiliado • Preço e estoque sujeitos à alteração na loja</text>
   </svg>`);
 
-  // 4. Camada superior de selos sobre a foto do produto (-% OFF + DESTAQUE VIRAL)
+  // 4. Camada superior de selos sobre a foto do produto (-% OFF + QUEDA REAL)
   const badgesSvg = (discPct >= 5 || isViralDrop)
-    ? Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+    ? Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <linearGradient id="discGrad" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stop-color="#FF5500"/>
@@ -317,14 +355,14 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
 
   const layers = [
     { input: mainSvg, top: 0, left: 0 },
-    { input: prodLayer, top: 248, left: 160 }
+    { input: prodLayer, top: 184, left: 118 }
   ];
   if (badgesSvg) layers.push({ input: badgesSvg, top: 0, left: 0 });
 
-  const jpegBuffer = await sharp(baseLayer)
+  const jpegBuffer = await basePipeline
     .composite(layers)
     .toColorspace('srgb')
-    .jpeg({ quality: 90, progressive: false, chromaSubsampling: '4:4:4' })
+    .jpeg({ quality: 89, progressive: false })
     .toBuffer();
 
   if (opts.outputPath) {

@@ -16,18 +16,29 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const BUNDLED_FONTS_DIR = path.join(__dirname, 'assets', 'fonts');
-const BUNDLED_FONTS_CONF = path.join(BUNDLED_FONTS_DIR, 'fonts.conf');
-if (fs.existsSync(BUNDLED_FONTS_CONF) && !process.env.FONTCONFIG_FILE) {
-  process.env.FONTCONFIG_FILE = BUNDLED_FONTS_CONF;
-  process.env.FONTCONFIG_PATH = BUNDLED_FONTS_DIR;
+if (fs.existsSync(BUNDLED_FONTS_DIR) && !process.env.FONTCONFIG_FILE) {
+  try {
+    const runtimeConf = path.join(os.tmpdir(), 'precosmart-fontconfig.conf');
+    const dirXml = BUNDLED_FONTS_DIR.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const cacheDir = path.join(os.tmpdir(), 'fontconfig-precosmart').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    fs.writeFileSync(
+      runtimeConf,
+      `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n  <dir>${dirXml}</dir>\n  <cachedir>${cacheDir}</cachedir>\n  <alias><family>sans-serif</family><prefer><family>Trebuchet MS</family></prefer></alias>\n</fontconfig>\n`,
+      'utf8'
+    );
+    process.env.FONTCONFIG_FILE = runtimeConf;
+  } catch (_) {}
 }
 
 let sharp = null;
 try {
   sharp = require('sharp');
+  sharp.cache(false);
+  sharp.concurrency(1);
 } catch (_) {
   sharp = null;
 }
