@@ -372,7 +372,74 @@ async function runInstagramViralPipeline({
     })
     .sort((a, b) => b.rankScore - a.rankScore);
 
-  const winner = scored[0];
+  // Agente 03: Estrategista de Ganchos Virais (Protocolo Global)
+  const selection = selectNextInstagramMethod({ memoryPath, now });
+  markAgent(
+    state,
+    '03_viral_hook_strategist',
+    'OK',
+    `${selection.metodo_id} (${selection.modo} • ${selection.variacao_controlada})`,
+    nowIso
+  );
+
+  // Agente 04: Diretor de Arte & Card Studio 4:5 (tenta até 6 melhores candidatos inéditos se a imagem do 1º estiver indisponível)
+  const siteUrl = String(env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
+  const siteDisplay = siteUrl.replace(/^https?:\/\//i, '');
+  let winner = scored[0];
+  let formatted = buildOrganicCaptionWithMethod(selection, winner.deal, env);
+  let cardRes = { ok: false, reason: 'skipped' };
+  const candidatesToRender = scored.slice(0, 6);
+  let unavailableCount = 0;
+
+  for (const cand of candidatesToRender) {
+    const candFormatted = buildOrganicCaptionWithMethod(selection, cand.deal, env);
+    let tryCard = { ok: false, reason: 'skipped' };
+    try {
+      tryCard = await cardRenderer(
+        {
+          title: cand.deal.title,
+          store: cand.virality.store,
+          price: candFormatted.price || cand.virality.price,
+          oldPrice: candFormatted.oldPrice || cand.virality.oldPrice,
+          discountPercent: candFormatted.discountPercent || cand.virality.discountPercent,
+          coupon: candFormatted.coupon || cand.virality.coupon,
+          imageUrl: cand.deal.imageUrl,
+          viralScore: cand.virality.viralScore
+        },
+        { siteDisplay, httpClient }
+      );
+    } catch (err) {
+      tryCard = { ok: false, reason: err?.message || 'render_exception' };
+    }
+
+    if (tryCard.ok) {
+      winner = cand;
+      formatted = candFormatted;
+      cardRes = tryCard;
+      break;
+    }
+    if (tryCard.reason === 'product_image_unavailable') {
+      unavailableCount += 1;
+      continue;
+    }
+    // Se falhou por motivo não relacionado à imagem do candidato (ex.: skip em teste/ram guard), para na 1ª
+    winner = cand;
+    formatted = candFormatted;
+    cardRes = tryCard;
+    break;
+  }
+
+  // Se TODAS as imagens testadas estavam inacessíveis, aborta antes do Make para evitar erro 36003/download na Meta
+  if (!cardRes.ok && unavailableCount === candidatesToRender.length) {
+    markAgent(state, '04_visual_card_studio', 'ERRO_IMG', `Todas as ${unavailableCount} imagens inacessíveis; envio abortado com segurança`, nowIso);
+    saveAgentsState(state, statePath);
+    return {
+      ok: false,
+      reason: 'all_candidate_images_unavailable',
+      o_que_mudou_proximo_ciclo: 'Nenhuma foto dos candidatos pôde ser baixada com segurança; próximo ciclo testará outras lojas.'
+    };
+  }
+
   markAgent(
     state,
     '01_viral_radar',
@@ -388,18 +455,7 @@ async function runInstagramViralPipeline({
     nowIso
   );
 
-  // Agente 03: Estrategista de Ganchos Virais (Protocolo Global)
-  const selection = selectNextInstagramMethod({ memoryPath, now });
-  markAgent(
-    state,
-    '03_viral_hook_strategist',
-    'OK',
-    `${selection.metodo_id} (${selection.modo} • ${selection.variacao_controlada})`,
-    nowIso
-  );
-
   // Agente 06: Copywriter de Retenção & Salvamentos
-  const formatted = buildOrganicCaptionWithMethod(selection, winner.deal, env);
   markAgent(
     state,
     '06_retention_copywriter',
@@ -413,28 +469,6 @@ async function runInstagramViralPipeline({
   const hashtagLine = dynamicHashtags.join(' ');
   const finalCaption = formatted.caption.replace(/\n#[^\n]+$/m, `\n${hashtagLine}`);
   markAgent(state, '07_ig_seo_hashtags', 'OK', `${dynamicHashtags.length} tags (${winner.virality.matchedNiche})`, nowIso);
-
-  // Agente 04: Diretor de Arte & Card Studio 4:5 (1080×1350 JPEG sRGB)
-  const siteUrl = String(env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
-  const siteDisplay = siteUrl.replace(/^https?:\/\//i, '');
-  let cardRes = { ok: false, reason: 'skipped' };
-  try {
-    cardRes = await cardRenderer(
-      {
-        title: winner.deal.title,
-        store: winner.virality.store,
-        price: formatted.price || winner.virality.price,
-        oldPrice: formatted.oldPrice || winner.virality.oldPrice,
-        discountPercent: formatted.discountPercent || winner.virality.discountPercent,
-        coupon: formatted.coupon || winner.virality.coupon,
-        imageUrl: winner.deal.imageUrl,
-        viralScore: winner.virality.viralScore
-      },
-      { siteDisplay, httpClient }
-    );
-  } catch (err) {
-    cardRes = { ok: false, reason: err?.message || 'render_exception' };
-  }
 
   if (cardRes.ok) {
     state.cardsRendered = (state.cardsRendered || 0) + 1;
@@ -456,12 +490,31 @@ async function runInstagramViralPipeline({
   // Agente 09: Publicador Blindado & CDN HTTPS
   let finalImageUrl = winner.deal.imageUrl;
   let imageMode = 'raw_verified_photo';
+  let uploadFailureReason = '';
   if (cardRes.ok && cardRes.buffer && !dryRun) {
     const up = await cardUploader(cardRes.buffer, { httpClient });
     if (up.ok && up.url) {
       finalImageUrl = up.url;
       imageMode = `studio_card_4x5_${up.host}`;
       state.cdnUploadsOk = (state.cdnUploadsOk || 0) + 1;
+    } else {
+      uploadFailureReason = up.reason || 'cdn_upload_failed';
+      // Proteção anti-36003 (Meta Graph API): NUNCA envia foto crua fora da proporção 4:5–1.91:1 ou não-JPEG para o Make!
+      if (cardRes.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
+        markAgent(
+          state,
+          '09_resilient_publisher',
+          'BLOQUEADO_36003',
+          `CDN falhou (${uploadFailureReason.slice(0, 50)}) e foto crua ${cardRes.sourceImageMeta.format} ratio=${cardRes.sourceImageMeta.aspectRatio} quebraria Make`,
+          nowIso
+        );
+        saveAgentsState(state, statePath);
+        return {
+          ok: false,
+          reason: `cdn_failed_unsafe_raw_aspect_${cardRes.sourceImageMeta.aspectRatio}`,
+          o_que_mudou_proximo_ciclo: `Abortado antes do Make para proteger o cenário de erro 36003 (CDN: ${uploadFailureReason}).`
+        };
+      }
     }
   } else if (cardRes.ok && dryRun) {
     imageMode = 'studio_card_4x5_dryrun';
@@ -505,7 +558,7 @@ async function runInstagramViralPipeline({
   let lastErr = null;
   const doPost = webhookSender || (async (url, body) => {
     const axios = require('axios');
-    return axios.post(url, body, { timeout: 15000, headers: { 'Content-Type': 'application/json' } });
+    return axios.post(url, body, { timeout: 30000, headers: { 'Content-Type': 'application/json' } });
   });
 
   for (let attempt = 1; attempt <= 2; attempt++) {

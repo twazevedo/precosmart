@@ -157,29 +157,42 @@ function formatBRL(val) {
 }
 
 async function fetchProductBuffer(imageUrl, opts = {}) {
-  if (Buffer.isBuffer(opts.productBuffer)) return opts.productBuffer;
+  if (Buffer.isBuffer(opts.productBuffer)) {
+    try {
+      const meta = await sharp(opts.productBuffer, { failOn: 'none' }).metadata();
+      return { buffer: opts.productBuffer, meta };
+    } catch (_) {
+      return { buffer: opts.productBuffer, meta: null };
+    }
+  }
   if (!imageUrl || !sharp) return null;
   const hdUrl = upgradeToHdImage(imageUrl) || imageUrl;
+  const urlsToTry = hdUrl && hdUrl !== imageUrl ? [hdUrl, imageUrl] : [imageUrl];
   const httpClient = opts.httpClient || axios;
-  try {
-    if (!opts.httpClient && !(await isSafePublicUrlAsync(hdUrl))) return null;
-    const res = await httpClient.get(hdUrl, {
-      responseType: 'arraybuffer',
-      timeout: opts.timeoutMs || 10000,
-      maxContentLength: 10 * 1024 * 1024,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-        Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8'
-      },
-      validateStatus: () => true
-    });
-    if (res.status < 200 || res.status >= 300 || !res.data || res.data.length < 1500) return null;
-    const buf = Buffer.from(res.data);
-    await sharp(buf, { failOn: 'none' }).metadata();
-    return buf;
-  } catch (_) {
-    return null;
+
+  for (const candidateUrl of urlsToTry) {
+    try {
+      if (!opts.httpClient && !(await isSafePublicUrlAsync(candidateUrl))) continue;
+      const res = await httpClient.get(candidateUrl, {
+        responseType: 'arraybuffer',
+        timeout: opts.timeoutMs || 12000,
+        maxContentLength: 10 * 1024 * 1024,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8'
+        },
+        validateStatus: () => true
+      });
+      if (res.status < 200 || res.status >= 300 || !res.data || res.data.length < 1500) continue;
+      const buf = Buffer.from(res.data);
+      const meta = await sharp(buf, { failOn: 'none' }).metadata();
+      if (!meta || !meta.width || !meta.height) continue;
+      return { buffer: buf, meta, usedUrl: candidateUrl };
+    } catch (_) {
+      // tenta URL original se upgrade HD falhou
+    }
   }
+  return null;
 }
 
 /**
@@ -197,10 +210,21 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     return { ok: false, reason: `low_ram_guard_rss_${rssMb}mb` };
   }
 
-  const productBuf = await fetchProductBuffer(deal.imageUrl, opts);
-  if (!productBuf) {
+  const fetched = await fetchProductBuffer(deal.imageUrl, opts);
+  if (!fetched || !fetched.buffer) {
     return { ok: false, reason: 'product_image_unavailable' };
   }
+  const productBuf = fetched.buffer;
+  const srcMeta = fetched.meta || {};
+  const srcRatio = srcMeta.width && srcMeta.height ? Number((srcMeta.width / srcMeta.height).toFixed(3)) : 0;
+  const sourceImageMeta = {
+    width: srcMeta.width || 0,
+    height: srcMeta.height || 0,
+    format: String(srcMeta.format || '').toLowerCase(),
+    aspectRatio: srcRatio,
+    // Instagram Graph API exige JPEG (não WebP/PNG) e proporção estrita entre 4:5 (0.80) e 1.91:1
+    igSafe: String(srcMeta.format || '').toLowerCase() === 'jpeg' && srcRatio >= 0.81 && srcRatio <= 1.88
+  };
 
   const theme = resolveStoreTheme(deal.store);
   const titleLines = wrapLines(deal.title || 'Oferta Verificada', 31, 2);
@@ -380,7 +404,8 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     priceText,
     oldPriceText,
     savingsText,
-    storeLabel: theme.label
+    storeLabel: theme.label,
+    sourceImageMeta
   };
 }
 
@@ -413,9 +438,16 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
   const errors = [];
 
   const verifyHeadJpeg = async (url) => {
-    const head = await httpClient.head(url, { timeout: 8000, validateStatus: () => true });
+    const head = await httpClient.head(url, {
+      timeout: 8000,
+      validateStatus: () => true,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+      }
+    });
     const ct = String(head.headers?.['content-type'] || '').toLowerCase();
-    return head.status === 200 && ct.includes('image/jpeg');
+    const cl = Number(head.headers?.['content-length'] || 0);
+    return head.status === 200 && ct.includes('image/jpeg') && (cl === 0 || cl >= 2000);
   };
 
   // 1. ImgBB (se IMGBB_API_KEY estiver configurada no ambiente)
@@ -462,14 +494,14 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
     const res = await httpClient.post('https://freeimage.host/api/1/upload', body, {
       headers: {
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)'
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
       },
       timeout: timeoutMs,
       maxBodyLength: 10 * 1024 * 1024,
       validateStatus: () => true
     });
-    const url = String(res.data?.image?.url || '').trim();
-    if (res.status === 200 && /^https:\/\/iili\.io\/.+\.(?:jpe?g|png)$/i.test(url) && (await verifyHeadJpeg(url))) {
+    const url = String(res.data?.image?.url || res.data?.image?.display_url || '').trim();
+    if (res.status === 200 && /^https:\/\/(?:iili\.io|freeimage\.host)\/.+\.(?:jpe?g|png)$/i.test(url) && (await verifyHeadJpeg(url))) {
       return { ok: true, url, host: 'iili.io' };
     }
     errors.push(`freeimage_${res.status}`);
@@ -508,6 +540,39 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
     errors.push(`catbox_${res.status}`);
   } catch (err) {
     errors.push(`catbox_${err?.message || 'err'}`);
+  }
+
+  // 4. Fallback temporário 72h: litterbox.catbox.moe (Instagram salva a mídia na CDN da Meta imediatamente)
+  try {
+    const boundary = `----PSLitter${Date.now()}${Math.floor(Math.random() * 9999)}`;
+    const body = buildMultipartBody(
+      boundary,
+      { reqtype: 'fileupload', time: '72h' },
+      'fileToUpload',
+      filename,
+      'image/jpeg',
+      jpegBuffer
+    );
+    const res = await httpClient.post('https://litterbox.catbox.moe/resources/internals/api.php', body, {
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'User-Agent': 'PrecoSmartBot/3.0'
+      },
+      timeout: timeoutMs,
+      maxBodyLength: 10 * 1024 * 1024,
+      validateStatus: () => true
+    });
+    const uploadedUrl = String(res.data || '').trim();
+    if (
+      res.status === 200 &&
+      /^https:\/\/litter\.catbox\.moe\/.+\.(?:jpe?g|png)$/i.test(uploadedUrl) &&
+      (await verifyHeadJpeg(uploadedUrl))
+    ) {
+      return { ok: true, url: uploadedUrl, host: 'litterbox' };
+    }
+    errors.push(`litterbox_${res.status}`);
+  } catch (err) {
+    errors.push(`litterbox_${err?.message || 'err'}`);
   }
 
   return { ok: false, reason: errors.join(' | ') || 'upload_failed' };

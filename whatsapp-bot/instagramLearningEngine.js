@@ -41,12 +41,24 @@ const DEFAULT_SEED_MEMORY = {
 
 function sanitizePublicStoreName(rawStore) {
   const cleaned = String(rawStore || '')
-    .replace(/\s*\(\s*(?:api|scraper|feed|bot|crawler|webhook|sync|auto|ao\s*vivo)\s*\)\s*/gi, ' ')
+    .replace(/\s*\(\s*(?:api|scraper|feed|bot|crawler|webhook|sync|auto|ao\s*vivo|live|mirror|cache)\s*\)\s*/gi, ' ')
     .replace(/\b(?:api|scraper|crawler|webhook)\b/gi, ' ')
     .replace(/\s*\(\s*\)\s*/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
   return cleaned || 'Loja Parceira Oficial';
+}
+
+function storePrepEm(store) {
+  return /^(?:mercado\s*livre|aliexpress|carrefour|ponto|extra|casas\s*bahia\s*online)/i.test(String(store || '').trim())
+    ? `no ${store}`
+    : `na ${store}`;
+}
+
+function storePrepDe(store) {
+  return /^(?:mercado\s*livre|aliexpress|carrefour|ponto|extra)/i.test(String(store || '').trim())
+    ? `do ${store}`
+    : `da ${store}`;
 }
 
 function buildBioAndDisclosureBlock(ctx) {
@@ -73,7 +85,7 @@ const METHOD_CATALOG = [
     buildCaption: (ctx, variacao) => {
       const econLine = ctx.savingsStr
         ? `Quase ${ctx.savingsStr} a menos do valor normal hoje.`
-        : `Um dos menores valores registrados hoje na ${ctx.store}.`;
+        : `Um dos menores valores registrados hoje ${storePrepEm(ctx.store)}.`;
       return [
         `Olha a diferença real de preço que apareceu no radar hoje 👇`,
         ``,
@@ -128,7 +140,7 @@ const METHOD_CATALOG = [
     ],
     buildCaption: (ctx, variacao) => {
       return [
-        `Por que esse item da ${ctx.store} entrou no radar de custo-benefício hoje? 🎯`,
+        `Por que esse item ${storePrepDe(ctx.store)} entrou no radar de custo-benefício hoje? 🎯`,
         ``,
         `📦 Produto: ${ctx.title}`,
         ctx.oldPrice && ctx.price
@@ -187,7 +199,7 @@ const METHOD_CATALOG = [
     ],
     buildCaption: (ctx, variacao) => {
       return [
-        `Alerta do radar (${ctx.timeBR}): queda registrada na ${ctx.store} ⚡`,
+        `Alerta do radar (${ctx.timeBR}): queda registrada ${storePrepEm(ctx.store)} ⚡`,
         ``,
         `🛒 ${ctx.title}`,
         ctx.oldPrice && ctx.price

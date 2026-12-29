@@ -229,3 +229,83 @@ test('7. Bloqueia 100% repetição de produto já postado no learning_memory.jso
   assert.equal(r2.ok, false);
   assert.equal(r2.reason, 'all_candidates_already_posted');
 });
+
+test('8. Se foto do 1º candidato falhar, pula automaticamente para o 2º candidato e nunca envia foto fora de proporção 36003 ao Make', async () => {
+  const { memoryPath, statePath } = makeTempPaths();
+  let calls = 0;
+  let sentTitle = '';
+  const r1 = await runInstagramViralPipeline({
+    source: 'CRON_INSTAGRAM_15h30',
+    candidates: [
+      {
+        title: 'Tênis Puma Suede Classic XXI',
+        store: 'Puma Brasil',
+        price: 'R$ 279,90',
+        oldPrice: 'R$ 499,90',
+        imageUrl: 'https://example.com/puma-broken.jpg'
+      },
+      {
+        title: 'Tênis Nike Air Force 1 Masculino',
+        store: 'Nike Brasil',
+        price: 'R$ 499,90',
+        oldPrice: 'R$ 799,90',
+        imageUrl: 'https://example.com/nike-ok.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: async (deal) => {
+      calls++;
+      if (/Puma/i.test(deal.title)) return { ok: false, reason: 'product_image_unavailable' };
+      return {
+        ok: true,
+        buffer: Buffer.alloc(4096, 2),
+        width: CARD_W,
+        height: CARD_H,
+        bytes: 4096,
+        sourceImageMeta: { width: 800, height: 800, format: 'jpeg', aspectRatio: 1.0, igSafe: true }
+      };
+    },
+    cardUploader: async () => ({ ok: true, url: 'https://iili.io/testcard45.jpg', host: 'iili.io' }),
+    webhookSender: async (_url, payload) => {
+      sentTitle = payload.title;
+      return { status: 200 };
+    },
+    now: new Date('2026-12-28T18:30:00Z')
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(calls, 2);
+  assert.match(sentTitle, /Nike/i);
+  assert.equal(r1.imageMode, 'studio_card_4x5_iili.io');
+
+  // Proteção anti-36003: se CDN falhar e foto crua tiver proporção vertical estreita (0.55), bloqueia ANTES do Make
+  const r2 = await runInstagramViralPipeline({
+    source: 'CRON_INSTAGRAM_20h30',
+    candidates: [
+      {
+        title: 'Hidratante Nivea Garrafa Vertical 200ml',
+        store: 'Mercado Livre (Ao Vivo)',
+        price: 'R$ 11,00',
+        oldPrice: 'R$ 19,00',
+        imageUrl: 'https://example.com/bottle.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: async () => ({
+      ok: true,
+      buffer: Buffer.alloc(4096, 3),
+      width: CARD_W,
+      height: CARD_H,
+      bytes: 4096,
+      sourceImageMeta: { width: 550, height: 1000, format: 'jpeg', aspectRatio: 0.55, igSafe: false }
+    }),
+    cardUploader: async () => ({ ok: false, reason: 'all_cdn_down' }),
+    webhookSender: async () => { throw new Error('NUNCA deveria mandar foto ratio 0.55 para o Make!'); },
+    now: new Date('2026-12-28T23:30:00Z')
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'cdn_failed_unsafe_raw_aspect_0.55');
+});
