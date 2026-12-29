@@ -5027,16 +5027,13 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
       }
     }
 
-    // 3. Valida até 24 candidatos distintos (HEAD rápido 5s em paralelo — inclui Shopee/Amazon/ML + 10 marcas Awin)
-    const checked = await Promise.all(
-      rawPool.slice(0, 24).map(async (d) => {
-        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 5000);
-        if (!imgOk) return null;
-        return d;
-      })
-    );
-    for (const d of checked) {
-      if (!d) continue;
+    // 3. Filtro rápido sem congestionar CPU/TLS (0.25 vCPU): remove URLs inseguras/placeholder e entrega até 24
+    // candidatos diversos ao pipeline de 12 Agentes (onde o Agente 11 valida HTTP 200, headers, SHA-256 e entropia)
+    for (const d of rawPool.slice(0, 24)) {
+      if (!d || !d.title || !d.imageUrl) continue;
+      const imgStr = String(d.imageUrl).trim();
+      if (!/^https:\/\//i.test(imgStr) || !isSafePublicUrl(imgStr)) continue;
+      if (/terabyteshop\.com|placeholder|coming[-_ ]?soon|no[-_ ]?image|sem[-_ ]?foto|medicamento|fbitsstatic\.net/i.test(imgStr)) continue;
       const normTitle = String(d.title).toLowerCase().slice(0, 40);
       if (seenTitles.has(normTitle)) continue;
       seenTitles.add(normTitle);
