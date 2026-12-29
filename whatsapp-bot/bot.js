@@ -4934,22 +4934,25 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
 
   instagramPostInFlight = true;
   try {
+    const brandIndex = Math.floor(Date.now() / 60000) % 40;
     const getters = [
-      getSpecificShopeeDeal,
-      getSpecificAmazonDeal,
-      getSpecificMLDeal,
-      getSpecificNikeDeal,
-      getSpecificPumaDeal,
-      getSpecificStanleyDeal,
-      getSpecificKabumDeal,
-      getSpecificMizunoDeal,
-      getSpecificCeaDeal
+      () => getSpecificShopeeDeal(),
+      () => getSpecificAmazonDeal(),
+      () => getSpecificMLDeal(),
+      () => awinCatalog.getNextBrandDeal('nike'),
+      () => awinCatalog.getNextBrandDeal('kabum'),
+      () => awinCatalog.getNextBrandDeal('puma'),
+      () => awinCatalog.getNextBrandDeal('stanley'),
+      () => awinCatalog.getNextBrandDeal('mizuno'),
+      () => awinCatalog.getNextBrandDeal('olympikus'),
+      () => awinCatalog.getNextBrandDeal('lg'),
+      () => getSpecificCeaDeal(brandIndex)
     ];
-    // Rotaciona ordem pelo relógio para diversificar as marcas avaliadas pelo Radar Viral (Agente 01)
-    const shift = Math.floor(Date.now() / 3600000) % getters.length;
+    // Rotaciona ordem pelo minuto para diversificar marcas a cada disparo
+    const shift = Math.floor(Date.now() / 60000) % getters.length;
     const rotated = [...getters.slice(shift), ...getters.slice(0, shift)];
 
-    // Coleta candidatos reais de TODAS as marcas parceiras em PARALELO com timeout de 8s por marca (nunca trava!)
+    // Coleta candidatos reais de TODAS as marcas em PARALELO com timeout de 15s por marca (nunca trava!)
     const withTimeout = (promise, ms) =>
       Promise.race([
         Promise.resolve().then(() => promise),
@@ -4957,7 +4960,7 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
       ]);
 
     const rawDeals = await Promise.all(
-      rotated.map((fn) => withTimeout(Promise.resolve().then(() => fn()).catch(() => null), 8000))
+      rotated.map((fn) => withTimeout(Promise.resolve().then(() => fn()).catch(() => null), 15000))
     );
 
     const candidates = [];
@@ -4968,7 +4971,7 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
         const text = d.text || d.formattedText || '';
         const check = validateOfferBeforeDispatch({ ...d, text });
         if (!check.valid) return null;
-        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 6000);
+        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 8000);
         if (!imgOk) return null;
         return { ...d, text };
       })
