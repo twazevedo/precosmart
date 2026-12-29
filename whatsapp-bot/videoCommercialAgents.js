@@ -617,7 +617,53 @@ async function probeMedia(filePath) {
 }
 
 /**
- * Agente V5: Auditor Broadcast Pré-Publicação (valida ffprobe vídeo 9:16 + áudio real + duração + logo).
+ * Inspeciona boxes MP4 de topo para confirmar exigências da Meta Reels API:
+ *  - moov antes de mdat (+faststart)
+ *  - ausência total de edit list (atom 'elst') dentro do moov (-use_editlist 0)
+ */
+function inspectMp4ContainerMetaCompliance(mp4Path) {
+  try {
+    const buf = fs.readFileSync(mp4Path);
+    let offset = 0;
+    let moovOffset = -1;
+    let mdatOffset = -1;
+    let hasEditList = false;
+
+    while (offset + 8 <= buf.length) {
+      let size = buf.readUInt32BE(offset);
+      const type = buf.slice(offset + 4, offset + 8).toString('ascii');
+      let headerLen = 8;
+      if (size === 1 && offset + 16 <= buf.length) {
+        size = Number(buf.readBigUInt64BE(offset + 8));
+        headerLen = 16;
+      } else if (size === 0) {
+        size = buf.length - offset;
+      }
+      if (size < headerLen || offset + size > buf.length) break;
+
+      if (type === 'moov') {
+        moovOffset = offset;
+        const moovSlice = buf.slice(offset, offset + size);
+        hasEditList = moovSlice.includes(Buffer.from('elst', 'ascii'));
+      } else if (type === 'mdat' && mdatOffset < 0) {
+        mdatOffset = offset;
+      }
+      offset += size;
+    }
+
+    return {
+      faststart: moovOffset >= 0 && mdatOffset >= 0 && moovOffset < mdatOffset,
+      hasEditList,
+      moovOffset,
+      mdatOffset
+    };
+  } catch (_) {
+    return { faststart: false, hasEditList: true, moovOffset: -1, mdatOffset: -1 };
+  }
+}
+
+/**
+ * Agente V5: Auditor Broadcast Pré-Publicação (valida ffprobe vídeo 9:16 + áudio real + duração + logo + MP4 sem elst).
  */
 async function auditCommercialVideo(mp4Path, { hasLogo, hasVoice }) {
   const issues = [];
@@ -645,6 +691,10 @@ async function auditCommercialVideo(mp4Path, { hasLogo, hasVoice }) {
   if (dur < 5.5 || dur > 30) issues.push(`duracao_fora_faixa_${dur.toFixed(1)}s`);
   if (!hasLogo) issues.push('sem_logo_oficial_precosmart');
 
+  const container = inspectMp4ContainerMetaCompliance(mp4Path);
+  if (!container.faststart) issues.push('mp4_sem_faststart_moov_na_frente');
+  if (container.hasEditList) issues.push('mp4_com_elst_editlist_proibido_meta');
+
   return {
     ok: issues.length === 0,
     issues,
@@ -652,7 +702,9 @@ async function auditCommercialVideo(mp4Path, { hasLogo, hasVoice }) {
     bytes: stats.size,
     width: vStream?.width || 0,
     height: vStream?.height || 0,
-    hasVoice
+    hasVoice,
+    faststart: container.faststart,
+    hasEditList: container.hasEditList
   };
 }
 
@@ -801,35 +853,50 @@ async function produceCommercialReel(deal = {}, opts = {}) {
         inputs.push('-i', timeline[i].audioPath);
         const idx = timeline.length + i;
         const delayMs = Math.round(timeline[i].startOffset * 1000);
-        aFilters.push(`[${idx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=${delayMs}|${delayMs},volume=1.42[va${i}]`);
+        aFilters.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${delayMs}|${delayMs},volume=1.42[va${i}]`);
         vLabels.push(`[va${i}]`);
       }
       aFilters.push(`${vLabels.join('')}amix=inputs=${timeline.length}:duration=longest:dropout_transition=0:normalize=0[voice_mix]`);
       const bgmIdx = timeline.length * 2;
-      inputs.push('-f', 'lavfi', '-t', String(totalDuration), '-i', `aevalsrc='${bgmExpr}':s=44100:c=stereo`);
+      inputs.push('-f', 'lavfi', '-t', String(totalDuration), '-i', `aevalsrc='${bgmExpr}':s=48000:c=stereo`);
       aFilters.push(`[${bgmIdx}:a]afade=t=in:st=0:d=0.35,afade=t=out:st=${Math.max(0.5, totalDuration - 0.8).toFixed(2)}:d=0.8[bgm]`);
       aFilters.push(`[voice_mix][bgm]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[afinal]`);
     } else {
       const bgmIdx = timeline.length;
-      inputs.push('-f', 'lavfi', '-t', String(totalDuration), '-i', `aevalsrc='${bgmExpr}':s=44100:c=stereo`);
+      inputs.push('-f', 'lavfi', '-t', String(totalDuration), '-i', `aevalsrc='${bgmExpr}':s=48000:c=stereo`);
       aFilters.push(`[${bgmIdx}:a]volume=1.5,afade=t=in:st=0:d=0.35,afade=t=out:st=${Math.max(0.5, totalDuration - 0.8).toFixed(2)}:d=0.8,alimiter=limit=0.92[afinal]`);
     }
 
-    const tailArgs = ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2', '-t', String(totalDuration), '-movflags', '+faststart', outMp4];
-    let encoder = isLowRamLinux ? 'libx264' : 'h264_nvenc';
+    // Especificação estrita Meta Instagram Reels API:
+    // H.264 4:2:0 closed GOP (-bf 0 +cgop), AAC 128k 48kHz stereo, +faststart (moov na frente) e ZERO edit list (-use_editlist 0)
+    const tailArgs = [
+      '-pix_fmt', 'yuv420p',
+      '-r', String(fps),
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ar', '48000',
+      '-ac', '2',
+      '-t', String(totalDuration),
+      '-use_editlist', '0',
+      '-movflags', '+faststart',
+      outMp4
+    ];
+    const preferNvenc = Boolean(opts.useNvenc && !isLowRamLinux);
+    let encoder = preferNvenc ? 'h264_nvenc' : 'libx264';
     let subtitlesBurned = true;
 
     const runEncode = async (useNvenc, useAss) => {
       const fc = buildFilterWithSub(useAss);
       const baseArgs = ['-y', ...inputs, '-filter_complex', fc, '-map', '[vfinal]', '-map', '[afinal]'];
+      const gop = String(fps * 2);
       const vCodecArgs = useNvenc
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-rc', 'vbr', '-cq', '26', '-b:v', '1200k', '-maxrate', '1800k', '-bufsize', '2400k', '-profile:v', 'main', '-bf', '0', '-flags', '+cgop', '-g', String(fps * 2)]
-        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '26', '-bf', '0', '-flags', '+cgop', '-maxrate', '1400k', '-bufsize', '2200k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
+        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-rc', 'vbr', '-cq', '26', '-b:v', '1200k', '-maxrate', '1800k', '-bufsize', '2400k', '-profile:v', 'main', '-bf', '0', '-flags', '+cgop', '-g', gop]
+        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '24', '-bf', '0', '-sc_threshold', '0', '-flags', '+cgop', '-maxrate', '1800k', '-bufsize', '2600k', '-g', gop, '-keyint_min', gop, '-threads', isLowRamLinux ? '1' : '0'];
       await execFileAsync('ffmpeg', [...baseArgs, ...vCodecArgs, ...tailArgs], { timeout: opts.ffmpegTimeoutMs || 90000 });
     };
 
     try {
-      await runEncode(!isLowRamLinux, true);
+      await runEncode(preferNvenc, true);
     } catch (_) {
       encoder = 'libx264';
       try {
@@ -875,7 +942,7 @@ async function produceCommercialReel(deal = {}, opts = {}) {
       state,
       'V5_video_qa_auditor',
       'OK',
-      `6/6 travas broadcast aprovadas (voz=${hasVoice ? 'PT-BR Neural' : 'BGM'}, legendas=${subtitlesBurned ? 'CapCut' : 'overlay'})`,
+      `8/8 travas broadcast+Meta aprovadas (sem elst, faststart, voz=${hasVoice ? 'PT-BR Neural' : 'BGM'}, legendas=${subtitlesBurned ? 'CapCut' : 'overlay'})`,
       nowIso
     );
 
@@ -931,6 +998,7 @@ module.exports = {
   loadVideoAgentsState,
   buildCommercialScript,
   buildKineticAssSubtitles,
+  inspectMp4ContainerMetaCompliance,
   auditCommercialVideo,
   produceCommercialReel,
   buildVideoAgentsStatusReport
