@@ -623,6 +623,7 @@ function formatStandardProductDeal(p, img, shortUrl, rawUrl, rotationMeta = null
   const descSection = desc ? `💡 _${desc}_\n` : '';
 
   const badge = getProductBadge(p.title, p.advertiser, p.categories);
+const publicSite = String(process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   const text = `${badge}
 
 🛒 *${p.title.trim()}*
@@ -632,7 +633,8 @@ ${couponSection}${descSection}
 👇 *GARANTA COM DESCONTO AGORA:*
 🔗 ${shortUrl}
 
-⏳ _Estoque limitado — preço sujeito a alteração a qualquer momento!_`;
+⏳ _Estoque limitado — preço sujeito a alteração a qualquer momento!_
+📲 _Envie pra um amigo economizar (Vitrine + Grupo VIP):_ ${publicSite}`;
 
   return {
     type: 'product',

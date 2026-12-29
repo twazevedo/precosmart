@@ -385,3 +385,75 @@ test('10. Agente 12 (Auditor Pré-Publicação Zero-Edição) bloqueia vazamento
   assert.equal(good.ok, true);
   assert.deepEqual(good.issues, []);
 });
+
+test('11. Agente 05 gera e envia Reel Viral 9:16 (mediaType=reel + videoUrl) no slot 20h30 ou comando REEL, com fallback seguro para Foto 4:5', async () => {
+  const { memoryPath, statePath } = makeTempPaths();
+  const fakeProduct = await sharp({
+    create: { width: 500, height: 500, channels: 3, background: { r: 240, g: 240, b: 240 } }
+  }).jpeg({ quality: 85 }).toBuffer();
+
+  let sentPayload = null;
+  const rReel = await runInstagramViralPipeline({
+    source: 'CRON_INSTAGRAM_20h30',
+    candidates: [
+      {
+        title: 'Tênis Nike Air Force 1 Masculino',
+        store: 'Nike Brasil',
+        price: 'R$ 549,90',
+        oldPrice: 'R$ 799,99',
+        imageUrl: 'https://example.com/nike.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: (deal, opts) => renderInstagramPromoCard(deal, { ...opts, productBuffer: fakeProduct }),
+    cardUploader: async () => ({ ok: true, url: 'https://iili.io/card.jpg', host: 'iili.io' }),
+    reelRenderer: async () => ({ ok: true, buffer: Buffer.alloc(60000, 7), width: 720, height: 1280, bytes: 60000, durationSec: 7.5 }),
+    reelUploader: async () => ({ ok: true, url: 'https://envs.sh/testreel.mp4', host: 'envs.sh' }),
+    webhookSender: async (_url, payload) => {
+      sentPayload = payload;
+      return { status: 200 };
+    },
+    now: new Date('2026-12-29T23:30:00Z')
+  });
+
+  assert.equal(rReel.ok, true);
+  assert.equal(rReel.mediaType, 'reel');
+  assert.equal(rReel.videoUrl, 'https://envs.sh/testreel.mp4');
+  assert.equal(sentPayload.mediaType, 'reel');
+  assert.equal(sentPayload.videoUrl, 'https://envs.sh/testreel.mp4');
+  assert.match(sentPayload.caption, /Grupo VIP/i);
+
+  // Fallback automático: se upload do MP4 falhar, publica a Foto Limpa 4:5 sem travar!
+  let fallbackPayload = null;
+  const rFallback = await runInstagramViralPipeline({
+    source: 'CONSOLE_REEL',
+    candidates: [
+      {
+        title: 'Smartwatch Huawei Band 8 Preto',
+        store: 'KaBuM',
+        price: 'R$ 199,90',
+        oldPrice: 'R$ 349,90',
+        imageUrl: 'https://example.com/band8.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: (deal, opts) => renderInstagramPromoCard(deal, { ...opts, productBuffer: fakeProduct }),
+    cardUploader: async () => ({ ok: true, url: 'https://iili.io/band8.jpg', host: 'iili.io' }),
+    reelRenderer: async () => ({ ok: true, buffer: Buffer.alloc(60000, 8), width: 720, height: 1280, bytes: 60000, durationSec: 7.5 }),
+    reelUploader: async () => ({ ok: false, reason: 'envs_503' }),
+    webhookSender: async (_url, payload) => {
+      fallbackPayload = payload;
+      return { status: 200 };
+    },
+    now: new Date('2026-12-29T23:35:00Z')
+  });
+
+  assert.equal(rFallback.ok, true);
+  assert.equal(rFallback.mediaType, 'photo');
+  assert.equal(fallbackPayload.mediaType, 'photo');
+  assert.equal(fallbackPayload.imageUrl, 'https://iili.io/band8.jpg');
+});

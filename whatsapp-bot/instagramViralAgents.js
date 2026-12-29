@@ -33,6 +33,10 @@ const {
   uploadCardToPublicHttps,
   PLACEHOLDER_URL_RX
 } = require('./instagramCardRenderer');
+const {
+  renderInstagramViralReel,
+  uploadReelToPublicHttps
+} = require('./instagramReelsGenerator');
 
 const DEFAULT_AGENTS_STATE_PATH = path.join(__dirname, 'data', 'instagram_viral_agents_state.json');
 
@@ -248,6 +252,7 @@ function loadAgentsState(statePath = DEFAULT_AGENTS_STATE_PATH) {
     totalCycles: 0,
     cardsRendered: 0,
     cdnUploadsOk: 0,
+    reelsPublished: 0,
     placeholdersBlocked: 0,
     lastWinner: null,
     recentProductKeys: [],
@@ -266,14 +271,20 @@ function runPrePublishQualityGate(payload = {}, cardRes = {}) {
   const caption = String(payload.caption || '').trim();
   const hashtags = Array.isArray(payload.hashtags) ? payload.hashtags : [];
 
-  // 1. URL de imagem HTTPS válida e sem padrão de placeholder
-  if (!/^https:\/\//i.test(imgUrl)) issues.push('imagem_sem_https');
-  if (PLACEHOLDER_URL_RX && PLACEHOLDER_URL_RX.test(imgUrl)) issues.push('url_placeholder_detectada');
+  // 1. URL de mídia HTTPS válida (foto ou vídeo MP4 de Reel) e sem padrão de placeholder
+  const isReel = String(payload.mediaType || '').toLowerCase() === 'reel';
+  if (isReel) {
+    const vidUrl = String(payload.videoUrl || '').trim();
+    if (!/^https:\/\//i.test(vidUrl)) issues.push('video_reel_sem_https');
+  } else {
+    if (!/^https:\/\//i.test(imgUrl)) issues.push('imagem_sem_https');
+    if (PLACEHOLDER_URL_RX && PLACEHOLDER_URL_RX.test(imgUrl)) issues.push('url_placeholder_detectada');
 
-  // 2. Proporção segura para Meta Graph API (evita erro 36003 que pausa Make.com)
-  const isStudioCard = /^studio_card_4x5_/i.test(String(payload.imageMode || ''));
-  if (!isStudioCard && cardRes?.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
-    issues.push(`foto_crua_fora_proporcao_${cardRes.sourceImageMeta.aspectRatio}`);
+    // 2. Proporção segura para Meta Graph API (evita erro 36003 que pausa Make.com)
+    const isStudioCard = /^studio_card_4x5_/i.test(String(payload.imageMode || ''));
+    if (!isStudioCard && cardRes?.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
+      issues.push(`foto_crua_fora_proporcao_${cardRes.sourceImageMeta.aspectRatio}`);
+    }
   }
 
   // 3. Zero vazamentos técnicos ou erros gramaticais na legenda
@@ -374,6 +385,9 @@ async function runInstagramViralPipeline({
   httpClient,
   cardRenderer = renderInstagramPromoCard,
   cardUploader = uploadCardToPublicHttps,
+  reelRenderer = renderInstagramViralReel,
+  reelUploader = uploadReelToPublicHttps,
+  preferReel = null,
   webhookSender,
   now = new Date(),
   dryRun = false
@@ -580,50 +594,102 @@ async function runInstagramViralPipeline({
     markAgent(state, '04_visual_card_studio', 'FALLBACK', `Foto oficial usada (${cardRes.reason})`, nowIso);
   }
 
-  // Agente 05: Criador de Reels Virais (status de hardware/ffmpeg sem travar container)
+  // Agente 05: Criador de Reels Virais 7.5s (ativo automaticamente no horário nobre 20h30 BRT ou quando solicitado via REEL)
   const ff = detectFfmpegSupport();
-  markAgent(
-    state,
-    '05_reels_viral_creator',
-    ff.available ? 'READY' : 'HEADLESS_CARD_MODE',
-    ff.available ? `FFmpeg pronto (${ff.nvenc ? 'GPU NVENC' : 'libx264'})` : 'Container sem FFmpeg -> modo Card 4:5 Studio',
-    nowIso
-  );
+  const isExplicitReel = preferReel === true || /REEL/i.test(String(source || ''));
+  const isEveningReelSlot = preferReel !== false && /^CRON_INSTAGRAM_20h30$/i.test(String(source || ''));
+  const shouldAttemptReel = (isExplicitReel || isEveningReelSlot) && (ff.available || reelRenderer !== renderInstagramViralReel);
 
-  // Agente 09: Publicador Blindado & CDN HTTPS
+  let mediaType = 'photo';
+  let finalVideoUrl = '';
   let finalImageUrl = winner.deal.imageUrl;
   let imageMode = 'raw_verified_photo';
   let uploadFailureReason = '';
-  if (cardRes.ok && cardRes.buffer && !dryRun) {
-    const up = await cardUploader(cardRes.buffer, { httpClient });
-    if (up.ok && up.url) {
-      finalImageUrl = up.url;
-      imageMode = `studio_card_4x5_${up.host}`;
-      state.cdnUploadsOk = (state.cdnUploadsOk || 0) + 1;
-    } else {
-      uploadFailureReason = up.reason || 'cdn_upload_failed';
-      // Proteção anti-36003 (Meta Graph API): NUNCA envia foto crua fora da proporção 4:5–1.91:1 ou não-JPEG para o Make!
-      if (cardRes.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
-        markAgent(
-          state,
-          '09_resilient_publisher',
-          'BLOQUEADO_36003',
-          `CDN falhou (${uploadFailureReason.slice(0, 50)}) e foto crua ${cardRes.sourceImageMeta.format} ratio=${cardRes.sourceImageMeta.aspectRatio} quebraria Make`,
-          nowIso
-        );
-        saveAgentsState(state, statePath);
-        return {
-          ok: false,
-          reason: `cdn_failed_unsafe_raw_aspect_${cardRes.sourceImageMeta.aspectRatio}`,
-          o_que_mudou_proximo_ciclo: `Abortado antes do Make para proteger o cenário de erro 36003 (CDN: ${uploadFailureReason}).`
-        };
-      }
+
+  if (shouldAttemptReel) {
+    let reelRes = { ok: false, reason: 'skipped' };
+    try {
+      reelRes = await reelRenderer(
+        {
+          title: winner.deal.title,
+          store: winner.virality.store,
+          price: formatted.price || winner.virality.price,
+          oldPrice: formatted.oldPrice || winner.virality.oldPrice,
+          discountPercent: formatted.discountPercent || winner.virality.discountPercent,
+          imageUrl: winner.deal.imageUrl
+        },
+        { siteDisplay, httpClient }
+      );
+    } catch (err) {
+      reelRes = { ok: false, reason: err?.message || 'reel_render_exception' };
     }
-  } else if (cardRes.ok && dryRun) {
-    imageMode = 'studio_card_4x5_dryrun';
+
+    if (reelRes.ok && reelRes.buffer) {
+      if (dryRun) {
+        mediaType = 'reel';
+        finalVideoUrl = 'https://envs.sh/dryrun_reel.mp4';
+        imageMode = 'viral_reel_9x16_dryrun';
+        markAgent(state, '05_reels_viral_creator', 'DRY_RUN', `Reel 7.5s ${reelRes.width}x${reelRes.height} (${Math.round(reelRes.bytes / 1024)} KB)`, nowIso);
+      } else {
+        const upReel = await reelUploader(reelRes.buffer, { httpClient });
+        if (upReel.ok && upReel.url) {
+          mediaType = 'reel';
+          finalVideoUrl = upReel.url;
+          imageMode = `viral_reel_9x16_${upReel.host}`;
+          state.reelsPublished = (state.reelsPublished || 0) + 1;
+          markAgent(state, '05_reels_viral_creator', 'OK', `Reel 7.5s ${reelRes.width}x${reelRes.height} (${Math.round(reelRes.bytes / 1024)} KB -> ${upReel.host})`, nowIso);
+        } else {
+          markAgent(state, '05_reels_viral_creator', 'FALLBACK_FOTO', `Upload MP4 falhou (${String(upReel.reason || '').slice(0, 45)}); usando Foto 4:5`, nowIso);
+        }
+      }
+    } else {
+      markAgent(state, '05_reels_viral_creator', 'FALLBACK_FOTO', `Render Reel falhou (${String(reelRes.reason || '').slice(0, 45)}); usando Foto 4:5`, nowIso);
+    }
+  } else {
+    markAgent(
+      state,
+      '05_reels_viral_creator',
+      ff.available ? 'READY' : 'HEADLESS_CARD_MODE',
+      ff.available ? `FFmpeg pronto • Reel automático ativo às 20h30 BRT` : 'Container sem FFmpeg -> modo Foto Limpa 4:5',
+      nowIso
+    );
+  }
+
+  // Agente 09: Publicador Blindado & CDN HTTPS (sobe Foto Limpa 4:5 quando não for Reel)
+  if (mediaType !== 'reel') {
+    if (cardRes.ok && cardRes.buffer && !dryRun) {
+      const up = await cardUploader(cardRes.buffer, { httpClient });
+      if (up.ok && up.url) {
+        finalImageUrl = up.url;
+        imageMode = `studio_card_4x5_${up.host}`;
+        state.cdnUploadsOk = (state.cdnUploadsOk || 0) + 1;
+      } else {
+        uploadFailureReason = up.reason || 'cdn_upload_failed';
+        // Proteção anti-36003 (Meta Graph API): NUNCA envia foto crua fora da proporção 4:5–1.91:1 ou não-JPEG para o Make!
+        if (cardRes.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
+          markAgent(
+            state,
+            '09_resilient_publisher',
+            'BLOQUEADO_36003',
+            `CDN falhou (${uploadFailureReason.slice(0, 50)}) e foto crua ${cardRes.sourceImageMeta.format} ratio=${cardRes.sourceImageMeta.aspectRatio} quebraria Make`,
+            nowIso
+          );
+          saveAgentsState(state, statePath);
+          return {
+            ok: false,
+            reason: `cdn_failed_unsafe_raw_aspect_${cardRes.sourceImageMeta.aspectRatio}`,
+            o_que_mudou_proximo_ciclo: `Abortado antes do Make para proteger o cenário de erro 36003 (CDN: ${uploadFailureReason}).`
+          };
+        }
+      }
+    } else if (cardRes.ok && dryRun) {
+      imageMode = 'studio_card_4x5_dryrun';
+    }
   }
 
   const payload = {
+    mediaType,
+    videoUrl: finalVideoUrl,
     imageUrl: finalImageUrl,
     originalProductImageUrl: winner.deal.imageUrl,
     imageMode,
@@ -758,6 +824,8 @@ async function runInstagramViralPipeline({
   return {
     ok: true,
     status: res.status || 200,
+    mediaType,
+    videoUrl: finalVideoUrl,
     title: winner.deal.title,
     store: winner.virality.store,
     viralScore: winner.virality.viralScore,
@@ -775,7 +843,7 @@ function buildViralAgentsStatusReport(statePath = DEFAULT_AGENTS_STATE_PATH) {
   const st = loadAgentsState(statePath);
   const lines = [
     `🚀 *${INSTAGRAM_VIRAL_AGENTS.length} AGENTES DE CRESCIMENTO VIRAL & QA — INSTAGRAM (@precos.smart)*`,
-    `📊 Ciclos concluídos: *${st.totalCycles || 0}* • Cards 4:5 gerados: *${st.cardsRendered || 0}* • Uploads HTTPS: *${st.cdnUploadsOk || 0}* • Placeholders bloqueados: *${st.placeholdersBlocked || 0}*`,
+    `📊 Ciclos concluídos: *${st.totalCycles || 0}* • Fotos 4:5: *${st.cdnUploadsOk || 0}* • Reels 9:16: *${st.reelsPublished || 0}* • Placeholders bloqueados: *${st.placeholdersBlocked || 0}*`,
     ``
   ];
   for (const meta of INSTAGRAM_VIRAL_AGENTS) {

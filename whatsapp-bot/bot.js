@@ -4071,6 +4071,19 @@ async function handleIncomingMessage(sock, msg) {
       }
       return;
     }
+    if (/^\/instareel(?:\s|$)/i.test(text)) {
+      try {
+        const resReel = await sendInstagramAutoPost('ADMIN_CMD_REEL');
+        await sock.sendMessage(remoteJid, {
+          text: resReel.ok
+            ? `🎬 *Reel Viral 9:16 enviado pelos 12 Agentes para o @precos.smart!*\n\n🛒 ${resReel.title}\n🏪 ${resReel.store}\n🔥 Score viral: *${resReel.viralScore || '-'}/100*\n🎞️ Mídia: \`${resReel.imageMode}\` (${resReel.mediaType})\n➡️ Próximo ciclo: ${resReel.o_que_mudou_proximo_ciclo}`
+            : `⚠️ Não foi possível enviar o Reel agora (${resReel.reason || 'erro'}).`
+        }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao publicar Reel: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
     if (/^\/insta[-_]?agentes(?:\s|$)/i.test(text)) {
       try {
         await sock.sendMessage(remoteJid, { text: buildViralAgentsStatusReport() }, { quoted: msg });
@@ -5074,6 +5087,8 @@ function executeConsoleCommand(rawCmd) {
     exportCommunityInviteLinks().catch((err) => logEntry('ERROR', `Erro ao exportar convites: ${err.message}`));
   } else if (cmd === 'post-instagram') {
     sendInstagramAutoPost('CONSOLE_TEST').catch((err) => logEntry('ERROR', `Erro no post Instagram: ${err.message}`));
+  } else if (cmd === 'post-instagram-reel') {
+    sendInstagramAutoPost('CONSOLE_REEL').catch((err) => logEntry('ERROR', `Erro no Reel Instagram: ${err.message}`));
   } else if (cmd === 'status') {
     logEntry('STATUS', `connected=${isConnected} queue=${dispatchQueue.length} catAgents=${defaultCategoryCoordinator.getStatus().activeCategoryAgents}`);
   }
@@ -5105,7 +5120,7 @@ function attachConsoleCommands() {
           try { fs.unlinkSync(CMD_TRIGGER_PATH); } catch (_) {}
           return;
         }
-        const needsWa = !/^(?:post-instagram|status)$/i.test(raw);
+        const needsWa = !/^(?:post-instagram(?:-reel)?|status)$/i.test(raw);
         if (needsWa && (!isConnected || !waSocket)) return;
         try { fs.unlinkSync(CMD_TRIGGER_PATH); } catch (_) {}
         for (const line of raw.split(/\r\n|\n|\r/)) {
