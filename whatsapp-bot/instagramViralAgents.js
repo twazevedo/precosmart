@@ -20,6 +20,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { readJsonSafeSync, writeJsonAtomicSync } = require('./atomicFile');
 const {
+  loadLearningMemory,
   isInstagramRateLimited,
   selectNextInstagramMethod,
   buildOrganicCaptionWithMethod,
@@ -247,6 +248,30 @@ function normalizeProductDedupKey(title) {
     .join(' ');
 }
 
+function collectPostedProductKeys(state, memoryPath) {
+  const keys = new Set();
+  const addTitle = (t) => {
+    const k = normalizeProductDedupKey(t);
+    if (k && k.length >= 6) keys.add(k);
+  };
+  for (const k of Array.isArray(state?.recentProductKeys) ? state.recentProductKeys : []) {
+    addTitle(k);
+  }
+  if (state?.lastWinner?.title) addTitle(state.lastWinner.title);
+  try {
+    const mem = loadLearningMemory(memoryPath);
+    for (const h of (mem.historico_execucoes || []).slice(-60)) {
+      if (h?.status !== 'SUCESSO' || !h?.contexto) continue;
+      // contexto formato: "Loja — Título do Produto [nicho | ...]"
+      const withoutBracket = String(h.contexto).replace(/\s*\[.*\]\s*$/, '');
+      const parts = withoutBracket.split(/\s+[—–-]\s+/);
+      const titlePart = parts.length > 1 ? parts.slice(1).join(' ') : withoutBracket;
+      addTitle(titlePart);
+    }
+  } catch (_) {}
+  return keys;
+}
+
 function saveAgentsState(state, statePath = DEFAULT_AGENTS_STATE_PATH) {
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
   writeJsonAtomicSync(statePath, state, 2);
@@ -313,14 +338,39 @@ async function runInstagramViralPipeline({
     };
   }
 
-  const recentSet = new Set(Array.isArray(state.recentProductKeys) ? state.recentProductKeys : []);
-  if (state.lastWinner?.title) recentSet.add(normalizeProductDedupKey(state.lastWinner.title));
-  const freshCandidates = validCandidates.filter((d) => !recentSet.has(normalizeProductDedupKey(d.title)));
-  const rankingPool = freshCandidates.length > 0 ? freshCandidates : validCandidates;
+  const recentSet = collectPostedProductKeys(state, memoryPath);
+  const lastStore = state.lastWinner?.store ? sanitizePublicStoreName(state.lastWinner.store).toLowerCase() : '';
 
-  const scored = rankingPool
-    .map((deal) => ({ deal, virality: scoreDealVirality(deal) }))
-    .sort((a, b) => b.virality.viralScore - a.virality.viralScore);
+  const freshCandidates = validCandidates.filter((d) => {
+    const key = normalizeProductDedupKey(d.title);
+    if (!key) return false;
+    if (recentSet.has(key)) return false;
+    // Também bloqueia se um título for prefixo/subconjunto de outro já postado
+    for (const prev of recentSet) {
+      if (prev.length >= 12 && (key.startsWith(prev) || prev.startsWith(key))) return false;
+    }
+    return true;
+  });
+
+  if (freshCandidates.length === 0) {
+    markAgent(state, '01_viral_radar', 'BLOQUEADO_DUP', `Todos os ${validCandidates.length} candidatos já foram postados recentemente`, nowIso);
+    markAgent(state, '02_price_drop_hunter', 'SKIP', 'Bloqueio anti-repetição impediu post duplicado', nowIso);
+    saveAgentsState(state, statePath);
+    return {
+      ok: false,
+      reason: 'all_candidates_already_posted',
+      o_que_mudou_proximo_ciclo: 'Todos os produtos coletados já foram postados recentemente; aguardando ofertas novas para não repetir.'
+    };
+  }
+
+  // Diversifica loja: se houver candidatos inéditos de outra loja diferente da última postada, dá bônus de rotação
+  const scored = freshCandidates
+    .map((deal) => {
+      const virality = scoreDealVirality(deal);
+      const sameStorePenalty = lastStore && virality.store.toLowerCase() === lastStore ? -18 : 0;
+      return { deal, virality, rankScore: virality.viralScore + sameStorePenalty };
+    })
+    .sort((a, b) => b.rankScore - a.rankScore);
 
   const winner = scored[0];
   markAgent(

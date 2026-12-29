@@ -182,3 +182,50 @@ test('6. Fallback Tipo A: se upload HTTPS falhar, publica com a foto oficial do 
   assert.equal(sentUrl, 'https://example.com/nike.jpg');
   assert.equal(result.imageMode, 'raw_verified_photo');
 });
+
+test('7. Bloqueia 100% repetição de produto já postado no learning_memory.json ou recentProductKeys', async () => {
+  const { memoryPath, statePath } = makeTempPaths();
+  // Simula 1º post da Creatina
+  const r1 = await runInstagramViralPipeline({
+    source: 'CRON_INSTAGRAM_10h30',
+    candidates: [
+      {
+        title: 'Creatina Monohidratada Pura 300g Dark Lab - 100% Pura',
+        store: 'Shopee Oficial',
+        price: 'R$ 39,90',
+        oldPrice: 'R$ 75,28',
+        imageUrl: 'https://example.com/creatina.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: async () => ({ ok: false, reason: 'skip' }),
+    webhookSender: async () => ({ status: 200 }),
+    now: new Date('2026-12-28T13:30:00Z')
+  });
+  assert.equal(r1.ok, true);
+
+  // Mesmo se statePath for apagado/zerado, learning_memory.json BLOQUEIA a Creatina de repetir!
+  fs.unlinkSync(statePath);
+  const r2 = await runInstagramViralPipeline({
+    source: 'CRON_INSTAGRAM_15h30',
+    candidates: [
+      {
+        title: 'Creatina Monohidratada Pura 300g Dark Lab - 100% Pura',
+        store: 'Shopee Oficial',
+        price: 'R$ 39,90',
+        oldPrice: 'R$ 75,28',
+        imageUrl: 'https://example.com/creatina.jpg'
+      }
+    ],
+    webhookUrl: 'https://hook.us2.make.com/fake-test-only',
+    memoryPath,
+    statePath,
+    cardRenderer: async () => ({ ok: false, reason: 'skip' }),
+    webhookSender: async () => { throw new Error('NUNCA deveria disparar produto repetido!'); },
+    now: new Date('2026-12-28T18:30:00Z')
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'all_candidates_already_posted');
+});
