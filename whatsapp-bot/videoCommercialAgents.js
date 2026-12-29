@@ -823,8 +823,8 @@ async function produceCommercialReel(deal = {}, opts = {}) {
       const fc = buildFilterWithSub(useAss);
       const baseArgs = ['-y', ...inputs, '-filter_complex', fc, '-map', '[vfinal]', '-map', '[afinal]'];
       const vCodecArgs = useNvenc
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr', '-cq', '28', '-b:v', '680k', '-maxrate', '950k', '-bufsize', '1400k', '-profile:v', 'main', '-g', String(fps * 2)]
-        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '28', '-maxrate', '900k', '-bufsize', '1400k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
+        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-rc', 'vbr', '-cq', '26', '-b:v', '1200k', '-maxrate', '1800k', '-bufsize', '2400k', '-profile:v', 'main', '-bf', '0', '-flags', '+cgop', '-g', String(fps * 2)]
+        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '26', '-bf', '0', '-flags', '+cgop', '-maxrate', '1400k', '-bufsize', '2200k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
       await execFileAsync('ffmpeg', [...baseArgs, ...vCodecArgs, ...tailArgs], { timeout: opts.ffmpegTimeoutMs || 90000 });
     };
 

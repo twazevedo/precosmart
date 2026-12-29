@@ -476,7 +476,33 @@ async function uploadReelToPublicHttps(mp4Buffer, opts = {}) {
     }
   };
 
-  // 1. envs.sh (retorna https://envs.sh/xxxx.mp4 com HTTP 200 video/mp4 e Content-Length real)
+  // 1. catbox.moe PRIMEIRO: suporta HTTP 206 Partial Content (Content-Range) exigido pelo rupload da Meta Reels API e arquivos até 200 MB
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const boundary = `----PSCBV${Date.now()}${Math.floor(Math.random() * 9999)}`;
+      const body = buildMultipartBody(boundary, { reqtype: 'fileupload' }, 'fileToUpload', filename, 'video/mp4', mp4Buffer);
+      const res = await httpClient.post('https://catbox.moe/user/api.php', body, {
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'User-Agent': 'PrecoSmartBot/3.0'
+        },
+        timeout: timeoutMs,
+        maxBodyLength: 25 * 1024 * 1024,
+        validateStatus: () => true
+      });
+      const url = String(res.data || '').trim();
+      if (res.status === 200 && /^https:\/\/files\.catbox\.moe\/.+\.mp4$/i.test(url) && (await verifyHeadMp4(url))) {
+        return { ok: true, url, host: 'catbox.moe' };
+      }
+      errors.push(`catbox_${res.status}`);
+      break;
+    } catch (err) {
+      errors.push(`catbox_${err?.message || 'err'}`);
+      if (attempt === 1) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+
+  // 2. envs.sh fallback (até ~1.5 MB)
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const boundary = `----PSEnv${Date.now()}${Math.floor(Math.random() * 9999)}`;
@@ -502,7 +528,7 @@ async function uploadReelToPublicHttps(mp4Buffer, opts = {}) {
     }
   }
 
-  // 2. x0.at fallback
+  // 3. x0.at fallback
   try {
     const boundary = `----PSX0${Date.now()}${Math.floor(Math.random() * 9999)}`;
     const body = buildMultipartBody(boundary, {}, 'file', filename, 'video/mp4', mp4Buffer);
@@ -522,28 +548,6 @@ async function uploadReelToPublicHttps(mp4Buffer, opts = {}) {
     errors.push(`x0_${res.status}`);
   } catch (err) {
     errors.push(`x0_${err?.message || 'err'}`);
-  }
-
-  // 3. catbox.moe fallback
-  try {
-    const boundary = `----PSCBV${Date.now()}${Math.floor(Math.random() * 9999)}`;
-    const body = buildMultipartBody(boundary, { reqtype: 'fileupload' }, 'fileToUpload', filename, 'video/mp4', mp4Buffer);
-    const res = await httpClient.post('https://catbox.moe/user/api.php', body, {
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'User-Agent': 'PrecoSmartBot/3.0'
-      },
-      timeout: timeoutMs,
-      maxBodyLength: 25 * 1024 * 1024,
-      validateStatus: () => true
-    });
-    const url = String(res.data || '').trim();
-    if (res.status === 200 && /^https:\/\/files\.catbox\.moe\/.+\.mp4$/i.test(url) && (await verifyHeadMp4(url))) {
-      return { ok: true, url, host: 'catbox.moe' };
-    }
-    errors.push(`catbox_${res.status}`);
-  } catch (err) {
-    errors.push(`catbox_${err?.message || 'err'}`);
   }
 
   return { ok: false, reason: errors.join(' | ') || 'reel_upload_failed' };
