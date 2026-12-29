@@ -40,7 +40,7 @@ const INSTAGRAM_VIRAL_AGENTS = [
   { id: '01_viral_radar',           name: 'Radar de Virais & Tendências',        focus: 'Detecta produtos com alta busca e velocidade viral multi-loja' },
   { id: '02_price_drop_hunter',     name: 'Caçador de Preço Bug & Quedas Reais', focus: 'Ranqueia quedas reais (% OFF e economia em R$) sem metade do dobro' },
   { id: '03_viral_hook_strategist', name: 'Estrategista de Ganchos Virais',      focus: 'Seleciona ângulo orgânico anti-repetição e 20–30% testes inéditos' },
-  { id: '04_visual_card_studio',    name: 'Diretor de Arte & Card Studio 4:5',   focus: 'Renderiza card 800×1000 sRGB com preço DE->POR e selo -% OFF' },
+  { id: '04_visual_card_studio',    name: 'Diretor de Arte & Foto Limpa 4:5',    focus: 'Padroniza foto grande do produto estilo Creatina (800×1000) + logo oficial PreçoSmart + selo -% OFF discreto' },
   { id: '05_reels_viral_creator',   name: 'Criador de Reels Virais 7–10s',       focus: 'Prepara Reels vertical 1080×1920 acelerado (NVENC/FFmpeg quando ativo)' },
   { id: '06_retention_copywriter',  name: 'Copywriter de Retenção & Salvamentos',focus: 'Gera legenda humana, zero termos técnicos e transparência afiliado' },
   { id: '07_ig_seo_hashtags',       name: 'Engenheiro de Hashtags & SEO IG',     focus: 'Monta cluster de nicho/produto para destravar alcance de não seguidores' },
@@ -435,12 +435,14 @@ async function runInstagramViralPipeline({
     };
   }
 
-  // Diversifica loja: se houver candidatos inéditos de outra loja diferente da última postada, dá bônus de rotação
+  // Diversifica loja + prioriza fortemente descontos reais (>=12% OFF) para nunca postar preço cheio se houver oferta real
+  const hasDiscountedOption = freshCandidates.some((d) => scoreDealVirality(d).discountPercent >= 12);
   const scored = freshCandidates
     .map((deal) => {
       const virality = scoreDealVirality(deal);
       const sameStorePenalty = lastStore && virality.store.toLowerCase() === lastStore ? -18 : 0;
-      return { deal, virality, rankScore: virality.viralScore + sameStorePenalty };
+      const noDiscountPenalty = hasDiscountedOption && virality.discountPercent < 10 ? -45 : 0;
+      return { deal, virality, rankScore: virality.viralScore + sameStorePenalty + noDiscountPenalty };
     })
     .sort((a, b) => b.rankScore - a.rankScore);
 
@@ -571,7 +573,9 @@ async function runInstagramViralPipeline({
 
   if (cardRes.ok) {
     state.cardsRendered = (state.cardsRendered || 0) + 1;
-    markAgent(state, '04_visual_card_studio', 'OK', `Card 4:5 ${cardRes.width}x${cardRes.height} (${Math.round(cardRes.bytes / 1024)} KB)`, nowIso);
+    const styleNote = cardRes.officialLogoApplied ? 'Foto Limpa 4:5 + Logo Oficial' : 'Foto 4:5';
+    const offNote = cardRes.discPct >= 10 ? ` + -${cardRes.discPct}% OFF` : '';
+    markAgent(state, '04_visual_card_studio', 'OK', `${styleNote}${offNote} ${cardRes.width}x${cardRes.height} (${Math.round(cardRes.bytes / 1024)} KB)`, nowIso);
   } else {
     markAgent(state, '04_visual_card_studio', 'FALLBACK', `Foto oficial usada (${cardRes.reason})`, nowIso);
   }

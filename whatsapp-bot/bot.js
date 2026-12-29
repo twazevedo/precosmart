@@ -4980,21 +4980,22 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
             if (!s) return 0;
             return s.includes(',') ? (parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0) : (parseFloat(s) || 0);
           };
-          // Escolhe 2 itens distintos com foto válida e preço real por marca
+          // Prioriza fortemente 2 itens distintos COM DESCONTO REAL (>=15% OFF) e foto válida por marca
           const startIdx = offsetSeed % list.length;
-          let added = 0;
-          for (let step = 0; step < Math.min(list.length, 40) && added < 2; step++) {
+          const discountedItems = [];
+          const fallbackItems = [];
+          for (let step = 0; step < Math.min(list.length, 160) && discountedItems.length < 2; step++) {
             const p = list[(startIdx + step * 7) % list.length];
             const img = String(p?.imageUrl || p?.image || '').trim().replace(/^http:\/\//i, 'https://');
             if (!p?.title || !/^https:\/\//i.test(img)) continue;
-            if (/fbitsstatic\.net|medicamento|\.webp(?:\?|$)/i.test(img)) continue;
+            if (/fbitsstatic\.net|medicamento|coming[-_ ]?soon|placeholder/i.test(img)) continue;
             const cur = parseAwinBRL(p.priceCurrent || p.priceNum || p.price);
             const old = parseAwinBRL(p.priceOriginal || p.oldPriceNum || p.oldPrice);
             if (!(cur > 15)) continue;
             const fmtPrice = `R$ ${cur.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
             const fmtOld = old > cur ? `R$ ${old.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
             const disc = old > cur ? Math.round(((old - cur) / old) * 100) : (parseInt(String(p.discount || p.discountPercent || '0').replace(/[^\d]/g, ''), 10) || 0);
-            rawPool.push({
+            const itemObj = {
               title: String(p.title).trim(),
               store: src.store,
               price: fmtPrice,
@@ -5003,9 +5004,12 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
               imageUrl: img,
               url: p.deeplinkTracking || p.affiliateUrl || p.deeplink || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
               text: `${p.title}\nPOR: ${fmtPrice}`
-            });
-            added++;
+            };
+            if (disc >= 15) discountedItems.push(itemObj);
+            else if (fallbackItems.length < 1) fallbackItems.push(itemObj);
           }
+          const picked = discountedItems.length > 0 ? discountedItems : fallbackItems;
+          for (const it of picked) rawPool.push(it);
         }
       }
     } catch (_) {}

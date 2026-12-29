@@ -47,6 +47,7 @@ const { sanitizePublicStoreName } = require('./instagramLearningEngine');
 const CARD_W = 800;
 const CARD_H = 1000;
 const DEFAULT_BACKDROP_PATH = path.join(__dirname, 'assets', 'ig_card_backdrop.jpg');
+const DEFAULT_LOGO_BADGE_PATH = path.join(__dirname, 'assets', 'precosmart_logo_badge.png');
 
 // Hashes SHA-256 conhecidos de imagens genéricas/placeholder de lojas (ex.: Puma "Picture coming soon...")
 const KNOWN_PLACEHOLDER_SHA256 = new Set([
@@ -284,7 +285,57 @@ async function fetchProductBuffer(imageUrl, opts = {}) {
 }
 
 /**
- * Renderiza um Card Promocional Studio 4:5 (800×1000 JPEG sRGB low-RAM) pronto para o Instagram.
+ * Detecta a cor real de fundo de estúdio usando os 4 cantos da imagem (evita que produtos escuros
+ * tocando o meio das bordas escureçam a média e criem moldura cinza em fotos de fundo branco).
+ */
+async function detectStudioEdgeBackground(buf) {
+  try {
+    const { data, info } = await sharp(buf, { failOn: 'none', sequentialRead: true })
+      .rotate()
+      .flatten({ background: '#ffffff' })
+      .resize(24, 24, { fit: 'fill' })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const w = info.width;
+    const h = info.height;
+    const samples = [];
+    // Amostra os 4 blocos de canto (3×3 cada = 36 pixels) onde sempre está o fundo real de estúdio
+    const cornerCoords = [
+      [0, 0], [1, 0], [0, 1], [1, 1],
+      [w - 1, 0], [w - 2, 0], [w - 1, 1], [w - 2, 1],
+      [0, h - 1], [1, h - 1], [0, h - 2], [1, h - 2],
+      [w - 1, h - 1], [w - 2, h - 1], [w - 1, h - 2], [w - 2, h - 2]
+    ];
+    for (const [x, y] of cornerCoords) {
+      const idx = (y * w + x) * 3;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      samples.push({ r, g, b, luma });
+    }
+    // Usa os 10 pixels mais claros dos cantos (imune a 1 canto tocado pelo produto)
+    samples.sort((a, b) => b.luma - a.luma);
+    const top = samples.slice(0, 10);
+    const r = Math.round(top.reduce((s, p) => s + p.r, 0) / top.length);
+    const g = Math.round(top.reduce((s, p) => s + p.g, 0) / top.length);
+    const b = Math.round(top.reduce((s, p) => s + p.b, 0) / top.length);
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+    const isLightStudio = luma >= 225 && maxDiff <= 16;
+    return { isLightStudio, r, g, b, luma: Math.round(luma) };
+  } catch (_) {
+    return { isLightStudio: true, r: 255, g: 255, b: 255, luma: 255 };
+  }
+}
+
+/**
+ * Renderiza imagem nativa limpa de alto alcance (padrão validado estilo Creatina — 800×1000 4:5 JPEG sRGB):
+ *  - Foto REAL do produto gigante em destaque (~90% da tela, sem caixas de texto pesadas ou visual de panfleto)
+ *  - Logo oficial PreçoSmart (emblema neon PS) discreta no canto superior esquerdo
+ *  - Selo compacto "-XX% OFF" discreto no canto superior direito (somente quando há desconto real >= 10%)
  */
 async function renderInstagramPromoCard(deal = {}, opts = {}) {
   if (!sharp) {
@@ -318,7 +369,6 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
   };
 
   const theme = resolveStoreTheme(deal.store);
-  const titleLines = wrapLines(deal.title || 'Oferta Verificada', 31, 2);
   const curNum = parseBRL(deal.price);
   const oldNum = parseBRL(deal.oldPrice);
   const priceText = curNum > 0 ? formatBRL(curNum) : stripNonBasicChars(deal.price || 'EM OFERTA');
@@ -329,155 +379,110 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
       : (oldNum > curNum && curNum > 0 ? Math.round(((oldNum - curNum) / oldNum) * 100) : 0);
   const savingsNum = oldNum > curNum && curNum > 0 ? Number((oldNum - curNum).toFixed(2)) : 0;
   const savingsText = savingsNum >= 5 ? formatBRL(savingsNum) : '';
-  const couponText = stripNonBasicChars(deal.coupon || '').toUpperCase().slice(0, 18);
-  const siteDisplay = stripNonBasicChars(opts.siteDisplay || 'PRECOSMART.PAGES.DEV').toUpperCase();
-  const isViralDrop = discPct >= 35 || Number(deal.viralScore) >= 82;
 
-  // 1. Prepara foto do produto nítida em baixa memória (escala 800/1080 -> 563×330)
-  let trimmedProduct = await sharp(productBuf, { failOn: 'none', sequentialRead: true })
-    .rotate()
-    .flatten({ background: '#ffffff' })
-    .resize(620, 620, { fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 92 })
-    .toBuffer();
-  try {
-    const t = await sharp(trimmedProduct, { sequentialRead: true }).trim({ threshold: 16 }).toBuffer();
-    const m = await sharp(t).metadata();
-    if (m.width >= 60 && m.height >= 60) trimmedProduct = t;
-  } catch (_) {}
+  // 1. Monta foto grande e limpa estilo Creatina em 800×1000 (4:5 nativo Instagram)
+  const edge = await detectStudioEdgeBackground(productBuf);
+  let baseCanvas;
 
-  const prodLayer = await sharp(trimmedProduct, { sequentialRead: true })
-    .resize(563, 330, { fit: 'contain', background: '#ffffff' })
-    .sharpen({ sigma: 0.65 })
-    .jpeg({ quality: 92 })
-    .toBuffer();
+  if (edge.isLightStudio) {
+    const bgColor = {
+      r: edge.luma >= 247 ? 255 : edge.r,
+      g: edge.luma >= 247 ? 255 : edge.g,
+      b: edge.luma >= 247 ? 255 : edge.b
+    };
 
-  // 2. Base direta sem PNG intermediário (economiza ~20 MiB de RAM)
-  const backdropPath = opts.backdropPath || DEFAULT_BACKDROP_PATH;
-  const basePipeline = fs.existsSync(backdropPath)
-    ? sharp(backdropPath, { sequentialRead: true }).resize(CARD_W, CARD_H, { fit: 'cover' })
-    : sharp(Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#070B16"/>
-          <stop offset="55%" stop-color="#0D1528"/>
-          <stop offset="100%" stop-color="#151E36"/>
-        </linearGradient>
-        <radialGradient id="g1" cx="88%" cy="10%" r="48%">
-          <stop offset="0%" stop-color="#FF7A00" stop-opacity="0.30"/>
-          <stop offset="100%" stop-color="#FF7A00" stop-opacity="0"/>
-        </radialGradient>
-        <radialGradient id="g2" cx="12%" cy="88%" r="46%">
-          <stop offset="0%" stop-color="#EC4899" stop-opacity="0.22"/>
-          <stop offset="100%" stop-color="#EC4899" stop-opacity="0"/>
-        </radialGradient>
-      </defs>
-      <rect width="1080" height="1350" fill="url(#bg)"/>
-      <rect width="1080" height="1350" fill="url(#g1)"/>
-      <rect width="1080" height="1350" fill="url(#g2)"/>
-    </svg>`));
+    // Recorta espaços brancos excessivos para o produto ficar GIGANTE e nítido ocupando ~88% do post
+    let prodBuf = await sharp(productBuf, { failOn: 'none', sequentialRead: true })
+      .rotate()
+      .flatten({ background: bgColor })
+      .resize(900, 900, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 93 })
+      .toBuffer();
 
-  // 3. Camada principal de UI em viewBox 1080×1350 renderizada direto em 800×1000
+    try {
+      const trimmed = await sharp(prodBuf, { sequentialRead: true }).trim({ threshold: 14 }).toBuffer();
+      const tm = await sharp(trimmed).metadata();
+      if (tm.width >= 100 && tm.height >= 100) prodBuf = trimmed;
+    } catch (_) {}
+
+    const sizedProd = await sharp(prodBuf, { sequentialRead: true })
+      .resize(736, 860, { fit: 'inside' })
+      .sharpen({ sigma: 0.65 })
+      .toBuffer();
+    const spMeta = await sharp(sizedProd).metadata();
+    const left = Math.max(0, Math.round((CARD_W - (spMeta.width || 736)) / 2));
+    // Levemente deslocado para baixo (+18px) para não colidir com a logo oficial no topo esquerdo
+    const top = Math.max(36, Math.round((CARD_H - (spMeta.height || 860)) / 2) + 18);
+
+    baseCanvas = sharp({
+      create: { width: CARD_W, height: CARD_H, channels: 3, background: bgColor }
+    }).composite([{ input: sizedProd, top, left }]);
+  } else if (srcRatio >= 0.72 && srcRatio <= 1.05) {
+    // Foto lifestyle/escura já próxima do 4:5 -> full-bleed limpo direto!
+    baseCanvas = sharp(productBuf, { failOn: 'none', sequentialRead: true })
+      .rotate()
+      .resize(CARD_W, CARD_H, { fit: 'cover', position: 'centre' })
+      .sharpen({ sigma: 0.6 });
+  } else {
+    // Foto escura/lifestyle horizontal -> fundo desfocado da própria foto + produto nítido em largura total
+    const blurredBg = await sharp(productBuf, { failOn: 'none', sequentialRead: true })
+      .rotate()
+      .resize(CARD_W, CARD_H, { fit: 'cover' })
+      .blur(26)
+      .modulate({ brightness: 0.78 })
+      .jpeg({ quality: 86 })
+      .toBuffer();
+    const fgProd = await sharp(productBuf, { failOn: 'none', sequentialRead: true })
+      .rotate()
+      .resize(760, 860, { fit: 'inside' })
+      .sharpen({ sigma: 0.65 })
+      .toBuffer();
+    const fm = await sharp(fgProd).metadata();
+    const left = Math.max(0, Math.round((CARD_W - (fm.width || 760)) / 2));
+    const top = Math.max(36, Math.round((CARD_H - (fm.height || 860)) / 2) + 14);
+    baseCanvas = sharp(blurredBg, { sequentialRead: true }).composite([{ input: fgProd, top, left }]);
+  }
+
+  // 2. Sobrepõe APENAS: (A) Logo oficial PreçoSmart discreta no canto superior esquerdo + (B) Selo -XX% OFF discreto no canto superior direito
+  const baseBuf = await baseCanvas.jpeg({ quality: 93 }).toBuffer();
   const fontFam = 'Trebuchet MS, sans-serif';
-  const mainSvg = Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
+  const logoBadgePath = opts.logoBadgePath || DEFAULT_LOGO_BADGE_PATH;
+  const hasOfficialLogo = fs.existsSync(logoBadgePath);
+
+  const overlayLayers = [];
+
+  // Sombra sutil para destacar a logo oficial e o selo -% OFF sem poluir a foto
+  const cornerOverlaySvg = Buffer.from(`<svg width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
-      <linearGradient id="frameStroke" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#FF7A00" stop-opacity="0.65"/>
-        <stop offset="50%" stop-color="#EC4899" stop-opacity="0.35"/>
-        <stop offset="100%" stop-color="#10B981" stop-opacity="0.55"/>
-      </linearGradient>
-      <linearGradient id="ctaGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="#10B981"/>
-        <stop offset="100%" stop-color="#059669"/>
-      </linearGradient>
-      <linearGradient id="priceCardBg" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#0E172C" stop-opacity="0.94"/>
-        <stop offset="100%" stop-color="#14203C" stop-opacity="0.96"/>
+      <linearGradient id="offGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#FF5A00"/>
+        <stop offset="100%" stop-color="#DC2626"/>
       </linearGradient>
     </defs>
-
-    <!-- Moldura glass escura -->
-    <rect x="34" y="34" width="1012" height="1282" rx="38" fill="#070C18" fill-opacity="0.58" stroke="url(#frameStroke)" stroke-width="3"/>
-
-    <!-- Cabeçalho: Marca à esquerda + Selo da Loja à direita -->
-    <circle cx="96" cy="96" r="22" fill="#FF7A00" fill-opacity="0.18" stroke="#FF7A00" stroke-width="2.5"/>
-    <path d="M98 83 L88 97 L96 97 L94 109 L104 95 L96 95 Z" fill="#FF8A1F"/>
-    <text x="132" y="106" font-family="${fontFam}" font-size="31" font-weight="700" fill="#FFFFFF" letter-spacing="1.5">PREÇOSMART</text>
-
-    <rect x="640" y="68" width="366" height="54" rx="27" fill="${theme.accent}"/>
-    <text x="823" y="103" text-anchor="middle" font-family="${fontFam}" font-size="22" font-weight="700" fill="${theme.pillText}" letter-spacing="1.2">${escXml(theme.label)}</text>
-
-    <!-- Palco branco elevado para foto do produto -->
-    <rect x="92" y="156" width="896" height="572" rx="36" fill="#000000" fill-opacity="0.32"/>
-    <rect x="86" y="148" width="896" height="572" rx="36" fill="#FFFFFF"/>
-
-    <!-- Título do produto (2 linhas limpas e centralizadas) -->
-    <text x="540" y="786" text-anchor="middle" font-family="${fontFam}" font-size="40" font-weight="700" fill="#FFFFFF">${escXml(titleLines[0])}</text>
-    ${titleLines[1]
-      ? `<text x="540" y="838" text-anchor="middle" font-family="${fontFam}" font-size="38" font-weight="700" fill="#CBD5E1">${escXml(titleLines[1])}</text>`
+    ${hasOfficialLogo
+      ? `<circle cx="67" cy="69" r="45" fill="#000000" fill-opacity="0.18"/>`
       : ''}
-
-    <!-- Card de Preço DE -> POR -->
-    <rect x="86" y="874" width="908" height="270" rx="34" fill="url(#priceCardBg)" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="3"/>
-
-    ${oldPriceText
-      ? `<text x="540" y="932" text-anchor="middle" font-family="${fontFam}" font-size="33" font-weight="700" fill="#94A3B8" text-decoration="line-through">DE ${escXml(oldPriceText)}</text>`
-      : `<text x="540" y="930" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#94A3B8" letter-spacing="2">OFERTA VERIFICADA HOJE</text>`}
-
-    <text x="540" y="1038" text-anchor="middle" font-family="${fontFam}" font-size="94" font-weight="700" fill="${theme.priceColor}">${escXml(priceText)}</text>
-
-    ${savingsText
-      ? `<rect x="260" y="1068" width="560" height="52" rx="26" fill="#10B981" fill-opacity="0.2" stroke="#10B981" stroke-width="2"/>
-         <text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#34D399">ECONOMIZE ${escXml(savingsText)} NA HORA</text>`
-      : couponText
-        ? `<rect x="250" y="1068" width="580" height="52" rx="26" fill="#FF7A00" fill-opacity="0.22" stroke="#FF7A00" stroke-width="2"/>
-           <text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="25" font-weight="700" fill="#FDBA74">CUPOM ATIVO: ${escXml(couponText)}</text>`
-        : `<text x="540" y="1102" text-anchor="middle" font-family="${fontFam}" font-size="24" font-weight="700" fill="#CBD5E1">PRODUTO ORIGINAL DIRETO NA LOJA OFICIAL</text>`}
-
-    <!-- Barra inferior CTA -->
-    <rect x="86" y="1174" width="908" height="86" rx="43" fill="url(#ctaGrad)"/>
-    <text x="540" y="1227" text-anchor="middle" font-family="${fontFam}" font-size="28" font-weight="700" fill="#FFFFFF" letter-spacing="1">LINK DA OFERTA NA BIO  •  ${escXml(siteDisplay)}</text>
-
-    <text x="540" y="1296" text-anchor="middle" font-family="${fontFam}" font-size="20" font-weight="400" fill="#94A3B8">Divulgação como afiliado • Preço e estoque sujeitos à alteração na loja</text>
+    ${discPct >= 10
+      ? `<rect x="614" y="34" width="162" height="54" rx="27" fill="#000000" fill-opacity="0.18"/>
+         <rect x="612" y="30" width="162" height="54" rx="27" fill="url(#offGrad)" stroke="#FFFFFF" stroke-width="2.5"/>
+         <text x="693" y="66" text-anchor="middle" font-family="${fontFam}" font-size="27" font-weight="700" fill="#FFFFFF" letter-spacing="0.5">-${discPct}% OFF</text>`
+      : ''}
   </svg>`);
 
-  // 4. Camada superior de selos sobre a foto do produto (-% OFF + QUEDA REAL)
-  const badgesSvg = (discPct >= 5 || isViralDrop)
-    ? Buffer.from(`<svg viewBox="0 0 1080 1350" width="${CARD_W}" height="${CARD_H}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="discGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#FF5500"/>
-            <stop offset="100%" stop-color="#DC2626"/>
-          </linearGradient>
-          <linearGradient id="viralGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#B91C1C"/>
-            <stop offset="100%" stop-color="#E11D48"/>
-          </linearGradient>
-        </defs>
-        ${isViralDrop ? `
-          <rect x="116" y="176" width="276" height="62" rx="31" fill="#000000" fill-opacity="0.22"/>
-          <rect x="112" y="172" width="276" height="62" rx="31" fill="url(#viralGrad)" stroke="#FFFFFF" stroke-width="3"/>
-          <path d="M148 189 L137 204 L145 204 L143 217 L154 202 L146 202 Z" fill="#FDE047"/>
-          <text x="262" y="211" text-anchor="middle" font-family="${fontFam}" font-size="24" font-weight="700" fill="#FFFFFF" letter-spacing="0.8">QUEDA REAL</text>
-        ` : ''}
-        ${discPct >= 5 ? `
-          <rect x="744" y="176" width="214" height="72" rx="24" fill="#000000" fill-opacity="0.24"/>
-          <rect x="740" y="172" width="214" height="72" rx="24" fill="url(#discGrad)" stroke="#FFFFFF" stroke-width="3"/>
-          <text x="847" y="220" text-anchor="middle" font-family="${fontFam}" font-size="36" font-weight="700" fill="#FFFFFF">-${discPct}% OFF</text>
-        ` : ''}
-      </svg>`)
-    : null;
+  overlayLayers.push({ input: cornerOverlaySvg, top: 0, left: 0 });
 
-  const layers = [
-    { input: mainSvg, top: 0, left: 0 },
-    { input: prodLayer, top: 184, left: 118 }
-  ];
-  if (badgesSvg) layers.push({ input: badgesSvg, top: 0, left: 0 });
+  if (hasOfficialLogo) {
+    const logoResized = await sharp(logoBadgePath, { sequentialRead: true })
+      .resize(88, 88)
+      .png()
+      .toBuffer();
+    overlayLayers.push({ input: logoResized, top: 22, left: 22 });
+  }
 
-  const jpegBuffer = await basePipeline
-    .composite(layers)
+  const jpegBuffer = await sharp(baseBuf, { sequentialRead: true })
+    .composite(overlayLayers)
     .toColorspace('srgb')
-    .jpeg({ quality: 89, progressive: false })
+    .jpeg({ quality: 90, progressive: false })
     .toBuffer();
 
   if (opts.outputPath) {
@@ -496,6 +501,8 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     oldPriceText,
     savingsText,
     storeLabel: theme.label,
+    officialLogoApplied: hasOfficialLogo,
+    visualStyle: 'clean_product_4x5_branded',
     sourceImageMeta
   };
 }
@@ -673,6 +680,7 @@ module.exports = {
   CARD_W,
   CARD_H,
   DEFAULT_BACKDROP_PATH,
+  DEFAULT_LOGO_BADGE_PATH,
   KNOWN_PLACEHOLDER_SHA256,
   PLACEHOLDER_URL_RX,
   inspectProductImageQuality,
