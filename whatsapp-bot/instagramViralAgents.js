@@ -34,9 +34,11 @@ const {
   PLACEHOLDER_URL_RX
 } = require('./instagramCardRenderer');
 const {
-  renderInstagramViralReel,
   uploadReelToPublicHttps
 } = require('./instagramReelsGenerator');
+const {
+  produceCommercialReel
+} = require('./videoCommercialAgents');
 
 const DEFAULT_AGENTS_STATE_PATH = path.join(__dirname, 'data', 'instagram_viral_agents_state.json');
 
@@ -385,7 +387,7 @@ async function runInstagramViralPipeline({
   httpClient,
   cardRenderer = renderInstagramPromoCard,
   cardUploader = uploadCardToPublicHttps,
-  reelRenderer = renderInstagramViralReel,
+  reelRenderer = (deal, opts) => produceCommercialReel(deal, { ...opts, upload: false }),
   reelUploader = uploadReelToPublicHttps,
   preferReel = null,
   webhookSender,
@@ -598,7 +600,7 @@ async function runInstagramViralPipeline({
   const ff = detectFfmpegSupport();
   const isExplicitReel = preferReel === true || /REEL/i.test(String(source || ''));
   const isEveningReelSlot = preferReel !== false && /^CRON_INSTAGRAM_20h30$/i.test(String(source || ''));
-  const shouldAttemptReel = (isExplicitReel || isEveningReelSlot) && (ff.available || reelRenderer !== renderInstagramViralReel);
+  const shouldAttemptReel = (isExplicitReel || isEveningReelSlot) && (ff.available || typeof reelRenderer === 'function');
 
   let mediaType = 'photo';
   let finalVideoUrl = '';

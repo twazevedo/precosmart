@@ -457,3 +457,45 @@ test('11. Agente 05 gera e envia Reel Viral 9:16 (mediaType=reel + videoUrl) no 
   assert.equal(fallbackPayload.mediaType, 'photo');
   assert.equal(fallbackPayload.imageUrl, 'https://iili.io/band8.jpg');
 });
+
+test('12. Esquadrão de 5 Agentes Especializados em Vídeo Comercial gera roteiro AIDA anti-repetição e legendas CapCut sincronizadas', () => {
+  const {
+    VIDEO_COMMERCIAL_AGENTS,
+    buildCommercialScript,
+    buildKineticAssSubtitles
+  } = require('../videoCommercialAgents');
+  assert.equal(VIDEO_COMMERCIAL_AGENTS.length, 5);
+
+  const s1 = buildCommercialScript({
+    title: 'Smartwatch Huawei Band 8 Preto',
+    store: 'KaBuM (Ao Vivo)',
+    price: 'R$ 199,90',
+    oldPrice: 'R$ 349,90',
+    discountPercent: 43
+  }, { totalCommercials: 0, lastFrameworkId: null });
+
+  const s2 = buildCommercialScript({
+    title: 'Smartwatch Huawei Band 8 Preto',
+    store: 'KaBuM (Ao Vivo)',
+    price: 'R$ 199,90',
+    oldPrice: 'R$ 349,90',
+    discountPercent: 43
+  }, { totalCommercials: 1, lastFrameworkId: s1.frameworkId });
+
+  assert.equal(s1.scenes.length, 3);
+  assert.notEqual(s1.frameworkId, s2.frameworkId);
+  assert.match(s1.scenes[2].speech, /Grupo VIP/i);
+  assert.doesNotMatch(s1.scenes[1].speech, /Ao Vivo|API/i);
+
+  const { dir } = makeTempPaths();
+  const assPath = path.join(dir, 'test.ass');
+  buildKineticAssSubtitles(
+    [{ startOffset: 0, duration: 2.5, subPosition: 'bottom', speech: 'Para tudo olha isso', words: [{ text: 'Para', start: 0 }, { text: 'tudo', start: 0.3 }, { text: 'olha', start: 0.6 }, { text: 'isso', start: 0.9 }] }],
+    assPath,
+    1080,
+    1920
+  );
+  const assTxt = fs.readFileSync(assPath, 'utf8');
+  assert.match(assTxt, /Dialogue: 0,0:00:00\.00/);
+  assert.match(assTxt, /PARA TUDO OLHA/);
+});

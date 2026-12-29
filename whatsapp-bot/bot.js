@@ -171,6 +171,7 @@ const {
   runInstagramViralPipeline,
   buildViralAgentsStatusReport
 } = require('./instagramViralAgents');
+const { buildVideoAgentsStatusReport } = require('./videoCommercialAgents');
 
 // ── Coordenação entre processos (Bot WhatsApp ↔ 30 Agentes do Site) ──────────
 const SHARED_PECHINCHOU_LOCK = path.resolve(__dirname, '..', 'backend', 'data', '.pechinchou_sync_lock.json');
@@ -4081,6 +4082,14 @@ async function handleIncomingMessage(sock, msg) {
         }, { quoted: msg });
       } catch (err) {
         try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao publicar Reel: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^\/video[-_]?agentes(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: buildVideoAgentsStatusReport() }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao consultar agentes de vídeo: ${err.message}` }, { quoted: msg }); } catch (_) {}
       }
       return;
     }
