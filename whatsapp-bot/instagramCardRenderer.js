@@ -12,6 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const axios = require('axios');
 
 // Configura Fontconfig com caminho absoluto em tmpdir ANTES de carregar Sharp/libvips (zero warning no Linux)
@@ -46,6 +47,80 @@ const { sanitizePublicStoreName } = require('./instagramLearningEngine');
 const CARD_W = 800;
 const CARD_H = 1000;
 const DEFAULT_BACKDROP_PATH = path.join(__dirname, 'assets', 'ig_card_backdrop.jpg');
+
+// Hashes SHA-256 conhecidos de imagens genéricas/placeholder de lojas (ex.: Puma "Picture coming soon...")
+const KNOWN_PLACEHOLDER_SHA256 = new Set([
+  '63b82ed411b1946c40951a69b1f66d9847a5f40ae8c5418760dcb209109da3d9' // Puma Brasil "Picture coming soon..." (49448 bytes)
+]);
+
+const PLACEHOLDER_URL_RX = /(?:placeholder|coming[-_ ]?soon|no[-_ ]?image|no[-_ ]?photo|sem[-_ ]?foto|sem[-_ ]?imagem|default[-_ ]?prod|medicamento|unavailable|not[-_ ]?found|logo[-_ ]?only|image[-_ ]?missing|fallback[-_ ]?img)/i;
+
+/**
+ * Agente 11 (Inspetor Visual Anti-Placeholder):
+ * Audita headers HTTP, hash SHA-256, resolução, proporção e entropia de pixels para
+ * impedir 100% a publicação de logos genéricas ("Picture coming soon"), telas brancas ou miniaturas borradas.
+ */
+async function inspectProductImageQuality(buf, imageUrl = '', headers = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4000) {
+    return { ok: false, reason: `file_too_small_${buf ? buf.length : 0}b` };
+  }
+  const urlStr = String(imageUrl || '');
+  if (PLACEHOLDER_URL_RX.test(urlStr)) {
+    return { ok: false, reason: 'placeholder_url_pattern' };
+  }
+
+  const cacheControl = String(headers['cache-control'] || headers['Cache-Control'] || '');
+  const xCache = String(headers['x-cache'] || headers['X-Cache'] || '');
+  if (/images\.puma\.net/i.test(urlStr) && (buf.length === 49448 || /no-store/i.test(cacheControl) || /PRIVATE_NOSTORE/i.test(xCache))) {
+    return { ok: false, reason: 'puma_placeholder_coming_soon' };
+  }
+
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  if (KNOWN_PLACEHOLDER_SHA256.has(sha256)) {
+    return { ok: false, reason: 'known_placeholder_sha256' };
+  }
+
+  if (!sharp) return { ok: true, sha256 };
+
+  let meta;
+  let stats;
+  try {
+    const img = sharp(buf, { failOn: 'none', sequentialRead: true });
+    meta = await img.metadata();
+    stats = await sharp(buf, { failOn: 'none' }).stats();
+  } catch (_) {
+    return { ok: false, reason: 'unreadable_image_buffer' };
+  }
+
+  const w = meta?.width || 0;
+  const h = meta?.height || 0;
+  if (w < 240 || h < 240) {
+    return { ok: false, reason: `resolution_too_low_${w}x${h}` };
+  }
+  const ratio = Number((w / h).toFixed(3));
+  if (ratio < 0.32 || ratio > 3.1) {
+    return { ok: false, reason: `extreme_banner_ratio_${ratio}` };
+  }
+
+  // Entropia de Shannon: placeholders/logos simples (ex.: Puma = 0.90) têm entropia < 1.35;
+  // fotos reais de produtos em estúdio branco têm entropia >= 2.00 (Nike 2.10, Puma real 2.11, KaBuM 3.77).
+  const entropy = Number((stats?.entropy || 0).toFixed(2));
+  if (entropy < 1.35) {
+    return { ok: false, reason: `low_entropy_placeholder_${entropy}` };
+  }
+  const maxStdev = Math.max(...(stats?.channels || []).map((c) => Number(c?.stdev || 0)), 0);
+  if (maxStdev < 12) {
+    return { ok: false, reason: `flat_blank_image_stdev_${Math.round(maxStdev)}` };
+  }
+
+  return {
+    ok: true,
+    sha256,
+    meta,
+    entropy,
+    maxStdev: Number(maxStdev.toFixed(1))
+  };
+}
 
 function getContainerMemoryHeadroomMb() {
   try {
@@ -158,6 +233,11 @@ function formatBRL(val) {
 
 async function fetchProductBuffer(imageUrl, opts = {}) {
   if (Buffer.isBuffer(opts.productBuffer)) {
+    if (opts.enforceVisualQa) {
+      const qa = await inspectProductImageQuality(opts.productBuffer, imageUrl, opts.productHeaders || {});
+      if (!qa.ok) return { rejected: true, reason: `visual_qa_rejected:${qa.reason}` };
+      return { buffer: opts.productBuffer, meta: qa.meta || null, qa };
+    }
     try {
       const meta = await sharp(opts.productBuffer, { failOn: 'none' }).metadata();
       return { buffer: opts.productBuffer, meta };
@@ -166,16 +246,20 @@ async function fetchProductBuffer(imageUrl, opts = {}) {
     }
   }
   if (!imageUrl || !sharp) return null;
+  if (PLACEHOLDER_URL_RX.test(String(imageUrl))) {
+    return { rejected: true, reason: 'visual_qa_rejected:placeholder_url_pattern' };
+  }
   const hdUrl = upgradeToHdImage(imageUrl) || imageUrl;
   const urlsToTry = hdUrl && hdUrl !== imageUrl ? [hdUrl, imageUrl] : [imageUrl];
   const httpClient = opts.httpClient || axios;
+  let lastQaReject = null;
 
   for (const candidateUrl of urlsToTry) {
     try {
       if (!opts.httpClient && !(await isSafePublicUrlAsync(candidateUrl))) continue;
       const res = await httpClient.get(candidateUrl, {
         responseType: 'arraybuffer',
-        timeout: opts.timeoutMs || 12000,
+        timeout: opts.timeoutMs || 10000,
         maxContentLength: 10 * 1024 * 1024,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
@@ -183,15 +267,19 @@ async function fetchProductBuffer(imageUrl, opts = {}) {
         },
         validateStatus: () => true
       });
-      if (res.status < 200 || res.status >= 300 || !res.data || res.data.length < 1500) continue;
+      if (res.status < 200 || res.status >= 300 || !res.data || res.data.length < 4000) continue;
       const buf = Buffer.from(res.data);
-      const meta = await sharp(buf, { failOn: 'none' }).metadata();
-      if (!meta || !meta.width || !meta.height) continue;
-      return { buffer: buf, meta, usedUrl: candidateUrl };
+      const qa = await inspectProductImageQuality(buf, candidateUrl, res.headers || {});
+      if (!qa.ok) {
+        lastQaReject = `visual_qa_rejected:${qa.reason}`;
+        continue;
+      }
+      return { buffer: buf, meta: qa.meta, usedUrl: candidateUrl, qa };
     } catch (_) {
       // tenta URL original se upgrade HD falhou
     }
   }
+  if (lastQaReject) return { rejected: true, reason: lastQaReject };
   return null;
 }
 
@@ -211,6 +299,9 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
   }
 
   const fetched = await fetchProductBuffer(deal.imageUrl, opts);
+  if (fetched && fetched.rejected) {
+    return { ok: false, reason: fetched.reason };
+  }
   if (!fetched || !fetched.buffer) {
     return { ok: false, reason: 'product_image_unavailable' };
   }
@@ -434,7 +525,7 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
   }
   const httpClient = opts.httpClient || axios;
   const filename = opts.filename || `precosmart_ig_${Date.now()}.jpg`;
-  const timeoutMs = opts.timeoutMs || 15000;
+  const timeoutMs = opts.timeoutMs || 9000;
   const errors = [];
 
   const verifyHeadJpeg = async (url) => {
@@ -582,6 +673,9 @@ module.exports = {
   CARD_W,
   CARD_H,
   DEFAULT_BACKDROP_PATH,
+  KNOWN_PLACEHOLDER_SHA256,
+  PLACEHOLDER_URL_RX,
+  inspectProductImageQuality,
   resolveStoreTheme,
   renderInstagramPromoCard,
   uploadCardToPublicHttps

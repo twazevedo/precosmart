@@ -4850,29 +4850,39 @@ let instagramPostInFlight = false;
 async function isInstagramCompatibleImage(url) {
   const s = String(url || '').trim();
   if (!s || !/^https:\/\//i.test(s)) return false;
-  if (/\.webp(?:\?|$)/i.test(s)) return false;
   if (/terabyteshop\.com/i.test(s)) return false; // Cláusula 8.7: sem requisições automatizadas na Terabyte
+  if (/(?:placeholder|coming[-_ ]?soon|no[-_ ]?image|sem[-_ ]?foto|medicamento|fbitsstatic\.net)/i.test(s)) return false;
   if (!isSafePublicUrl(s)) return false;
+  const chromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const isOkHeaders = (res) => {
+    const ct = String(res.headers['content-type'] || '').toLowerCase();
+    const cc = String(res.headers['cache-control'] || '');
+    const xc = String(res.headers['x-cache'] || '');
+    const cl = Number(res.headers['content-length'] || 0);
+    // Bloqueia na largada o placeholder "Picture coming soon..." da Puma (49448 bytes + no-store)
+    if (/images\.puma\.net/i.test(s) && (cl === 49448 || /no-store/i.test(cc) || /PRIVATE_NOSTORE/i.test(xc))) {
+      return false;
+    }
+    return ct.includes('image/jpeg') || ct.includes('image/jpg') || ct.includes('image/png') || ct.includes('image/webp');
+  };
   try {
     const res = await axios.head(s, {
       timeout: 5000,
       maxRedirects: 3,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)' },
+      headers: { 'User-Agent': chromeUa },
       validateStatus: (st) => st >= 200 && st < 400
     });
-    const ct = String(res.headers['content-type'] || '').toLowerCase();
-    return ct.includes('image/jpeg') || ct.includes('image/jpg') || ct.includes('image/png');
+    return isOkHeaders(res);
   } catch (_) {
     try {
       const res = await axios.get(s, {
         timeout: 5000,
         maxRedirects: 3,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)', Range: 'bytes=0-32' },
+        headers: { 'User-Agent': chromeUa, Range: 'bytes=0-32' },
         responseType: 'arraybuffer',
         validateStatus: (st) => st >= 200 && st < 300
       });
-      const ct = String(res.headers['content-type'] || '').toLowerCase();
-      return ct.includes('image/jpeg') || ct.includes('image/jpg') || ct.includes('image/png');
+      return isOkHeaders(res);
     } catch (_) {
       return false;
     }
@@ -5008,13 +5018,14 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
     ]);
     for (const d of liveExtras) {
       if (d && d.title && d.imageUrl) {
-        rawPool.push({ ...d, imageUrl: String(d.imageUrl).replace(/^http:\/\//i, 'https://') });
+        // Insere no início da fila para nunca ser cortado pelo slice()
+        rawPool.unshift({ ...d, imageUrl: String(d.imageUrl).replace(/^http:\/\//i, 'https://') });
       }
     }
 
-    // 3. Valida até 12 candidatos distintos (HEAD rápido 5s em paralelo)
+    // 3. Valida até 24 candidatos distintos (HEAD rápido 5s em paralelo — inclui Shopee/Amazon/ML + 10 marcas Awin)
     const checked = await Promise.all(
-      rawPool.slice(0, 18).map(async (d) => {
+      rawPool.slice(0, 24).map(async (d) => {
         const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 5000);
         if (!imgOk) return null;
         return d;

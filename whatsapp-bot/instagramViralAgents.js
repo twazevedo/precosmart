@@ -30,22 +30,25 @@ const {
 } = require('./instagramLearningEngine');
 const {
   renderInstagramPromoCard,
-  uploadCardToPublicHttps
+  uploadCardToPublicHttps,
+  PLACEHOLDER_URL_RX
 } = require('./instagramCardRenderer');
 
 const DEFAULT_AGENTS_STATE_PATH = path.join(__dirname, 'data', 'instagram_viral_agents_state.json');
 
 const INSTAGRAM_VIRAL_AGENTS = [
-  { id: '01_viral_radar',          name: 'Radar de Virais & Tendências',        focus: 'Detecta produtos com alta busca e velocidade viral multi-loja' },
-  { id: '02_price_drop_hunter',    name: 'Caçador de Preço Bug & Quedas Reais', focus: 'Ranqueia quedas reais (% OFF e economia em R$) sem metade do dobro' },
-  { id: '03_viral_hook_strategist',name: 'Estrategista de Ganchos Virais',      focus: 'Seleciona ângulo orgânico anti-repetição e 20–30% testes inéditos' },
-  { id: '04_visual_card_studio',   name: 'Diretor de Arte & Card Studio 4:5',   focus: 'Renderiza card 1080×1350 sRGB com preço DE->POR e selo -% OFF' },
-  { id: '05_reels_viral_creator',  name: 'Criador de Reels Virais 7–10s',       focus: 'Prepara Reels vertical 1080×1920 acelerado (NVENC/FFmpeg quando ativo)' },
-  { id: '06_retention_copywriter', name: 'Copywriter de Retenção & Salvamentos',focus: 'Gera legenda humana, zero termos técnicos e transparência afiliado' },
-  { id: '07_ig_seo_hashtags',      name: 'Engenheiro de Hashtags & SEO IG',     focus: 'Monta cluster de nicho/produto para destravar alcance de não seguidores' },
-  { id: '08_timing_cadence_agent', name: 'Otimizador de Horários & Cadência',   focus: 'Controla janelas 10h30/15h30/20h30 BRT, fila limpa e pausa 429' },
-  { id: '09_resilient_publisher',  name: 'Publicador Blindado & CDN HTTPS',     focus: 'Sobe card JPEG em HTTPS, valida HEAD 200 e dispara webhook com fallback' },
-  { id: '10_viral_learning_analyst',name: 'Analista de Viralização & Memória',  focus: 'Audita aprendizados, quarentena automática e evolução por ciclo' }
+  { id: '01_viral_radar',           name: 'Radar de Virais & Tendências',        focus: 'Detecta produtos com alta busca e velocidade viral multi-loja' },
+  { id: '02_price_drop_hunter',     name: 'Caçador de Preço Bug & Quedas Reais', focus: 'Ranqueia quedas reais (% OFF e economia em R$) sem metade do dobro' },
+  { id: '03_viral_hook_strategist', name: 'Estrategista de Ganchos Virais',      focus: 'Seleciona ângulo orgânico anti-repetição e 20–30% testes inéditos' },
+  { id: '04_visual_card_studio',    name: 'Diretor de Arte & Card Studio 4:5',   focus: 'Renderiza card 800×1000 sRGB com preço DE->POR e selo -% OFF' },
+  { id: '05_reels_viral_creator',   name: 'Criador de Reels Virais 7–10s',       focus: 'Prepara Reels vertical 1080×1920 acelerado (NVENC/FFmpeg quando ativo)' },
+  { id: '06_retention_copywriter',  name: 'Copywriter de Retenção & Salvamentos',focus: 'Gera legenda humana, zero termos técnicos e transparência afiliado' },
+  { id: '07_ig_seo_hashtags',       name: 'Engenheiro de Hashtags & SEO IG',     focus: 'Monta cluster de nicho/produto para destravar alcance de não seguidores' },
+  { id: '08_timing_cadence_agent',  name: 'Otimizador de Horários & Cadência',   focus: 'Controla janelas 10h30/15h30/20h30 BRT, fila limpa e pausa 429' },
+  { id: '09_resilient_publisher',   name: 'Publicador Blindado & CDN HTTPS',     focus: 'Sobe card JPEG em HTTPS, valida HEAD 200 e dispara webhook com fallback' },
+  { id: '10_viral_learning_analyst',name: 'Analista de Viralização & Memória',   focus: 'Audita aprendizados, quarentena automática e evolução por ciclo' },
+  { id: '11_visual_qa_inspector',   name: 'Inspetor Visual Anti-Placeholder',    focus: 'Bloqueia fotos genéricas/logos ("Picture coming soon"), baixa entropia e miniaturas antes de gerar o card' },
+  { id: '12_prepublish_quality_gate',name: 'Auditor Pré-Publicação Zero-Edição', focus: 'Valida 7 travas finais (Card 4:5, legenda limpa, preço real, #publi #afiliado, zero erros) antes do Make' }
 ];
 
 // Palavras-chave com histórico comprovado de alto alcance/salvamento no Instagram Brasil
@@ -214,7 +217,22 @@ function evaluateTimingSlot(source = 'CRON_INSTAGRAM', now = new Date(), memoryP
 
 function loadAgentsState(statePath = DEFAULT_AGENTS_STATE_PATH) {
   const raw = readJsonSafeSync(statePath, null);
-  if (raw && typeof raw === 'object' && raw.agents) return raw;
+  if (raw && typeof raw === 'object' && raw.agents) {
+    // Garante que novos agentes adicionados (ex.: 11 e 12) apareçam mesmo em arquivos antigos
+    for (const a of INSTAGRAM_VIRAL_AGENTS) {
+      if (!raw.agents[a.id]) {
+        raw.agents[a.id] = {
+          name: a.name,
+          focus: a.focus,
+          runs: 0,
+          lastStatus: 'STANDBY',
+          lastDetail: 'Pronto para o próximo ciclo',
+          lastRunAt: null
+        };
+      }
+    }
+    return raw;
+  }
   const agents = {};
   for (const a of INSTAGRAM_VIRAL_AGENTS) {
     agents[a.id] = {
@@ -230,10 +248,64 @@ function loadAgentsState(statePath = DEFAULT_AGENTS_STATE_PATH) {
     totalCycles: 0,
     cardsRendered: 0,
     cdnUploadsOk: 0,
+    placeholdersBlocked: 0,
     lastWinner: null,
     recentProductKeys: [],
     agents
   };
+}
+
+/**
+ * Agente 12 (Auditor Pré-Publicação Zero-Edição):
+ * Executa checklist rigoroso de 7 pontos antes de enviar ao Make.com para garantir que
+ * nenhum post saia errado ou precise de edição manual depois.
+ */
+function runPrePublishQualityGate(payload = {}, cardRes = {}) {
+  const issues = [];
+  const imgUrl = String(payload.imageUrl || '').trim();
+  const caption = String(payload.caption || '').trim();
+  const hashtags = Array.isArray(payload.hashtags) ? payload.hashtags : [];
+
+  // 1. URL de imagem HTTPS válida e sem padrão de placeholder
+  if (!/^https:\/\//i.test(imgUrl)) issues.push('imagem_sem_https');
+  if (PLACEHOLDER_URL_RX && PLACEHOLDER_URL_RX.test(imgUrl)) issues.push('url_placeholder_detectada');
+
+  // 2. Proporção segura para Meta Graph API (evita erro 36003 que pausa Make.com)
+  const isStudioCard = /^studio_card_4x5_/i.test(String(payload.imageMode || ''));
+  if (!isStudioCard && cardRes?.sourceImageMeta && !cardRes.sourceImageMeta.igSafe) {
+    issues.push(`foto_crua_fora_proporcao_${cardRes.sourceImageMeta.aspectRatio}`);
+  }
+
+  // 3. Zero vazamentos técnicos ou erros gramaticais na legenda
+  if (/\(\s*(?:api|ao\s*vivo|mirror|bot|scraper|cache|feed)\s*\)/i.test(caption)) issues.push('vazamento_tag_tecnica_legenda');
+  if (/\b(?:undefined|null|NaN)\b|\[object Object\]/i.test(caption)) issues.push('valor_invalido_legenda');
+  if (/\bnesse\s+(?:creatina|camiseta|bermuda|bolsa|panela|fritadeira|mochila|jaqueta|cal[çc]a)\b/i.test(caption)) {
+    issues.push('erro_concordancia_legenda');
+  }
+  if (/\bna\s+mercado\s+livre\b/i.test(caption)) issues.push('erro_preposicao_ml');
+
+  // 4. Transparência legal + Link na Bio obrigatórios
+  if (!/afiliado/i.test(caption)) issues.push('sem_aviso_afiliado');
+  if (!/precosmart/i.test(caption)) issues.push('sem_link_bio_precosmart');
+  if (caption.length < 120 || caption.length > 2150) issues.push(`tamanho_legenda_invalido_${caption.length}`);
+
+  // 5. Hashtags limpas e dentro do limite (máx. 10, sem #...aovivo/#...api, com #publi #afiliado)
+  if (hashtags.length > 10) issues.push(`excesso_hashtags_${hashtags.length}`);
+  if (hashtags.some((t) => /(?:aovivo|api|scraper)$/i.test(String(t)))) issues.push('hashtag_tecnica_vazada');
+  if (!caption.includes('#publi') || !caption.includes('#afiliado')) issues.push('falta_publi_ou_afiliado');
+
+  // 6. Sanidade de preço e desconto real
+  const curNum = parseBRL(payload.price);
+  const oldNum = parseBRL(payload.oldPrice);
+  const disc = Number(payload.discountPercent) || 0;
+  if (payload.price && curNum <= 0) issues.push('preco_invalido_zero');
+  if (oldNum > 0 && curNum > 0 && oldNum < curNum) issues.push('preco_anterior_menor_que_atual');
+  if (disc > 92) issues.push(`desconto_suspeito_${disc}pct`);
+
+  // 7. Título real (nunca vazio ou genérico demais)
+  if (!payload.title || String(payload.title).trim().length < 6) issues.push('titulo_muito_curto');
+
+  return { ok: issues.length === 0, issues };
 }
 
 function normalizeProductDedupKey(title) {
@@ -382,14 +454,16 @@ async function runInstagramViralPipeline({
     nowIso
   );
 
-  // Agente 04: Diretor de Arte & Card Studio 4:5 (tenta até 6 melhores candidatos inéditos se a imagem do 1º estiver indisponível)
+  // Agente 04 + Agente 11 (Visual QA Anti-Placeholder): tenta até 8 melhores candidatos inéditos,
+  // pulando imediatamente qualquer foto indisponível ou placeholder/logo ("Picture coming soon...")
   const siteUrl = String(env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev').trim().replace(/\/+$/, '');
   const siteDisplay = siteUrl.replace(/^https?:\/\//i, '');
   let winner = scored[0];
   let formatted = buildOrganicCaptionWithMethod(selection, winner.deal, env);
   let cardRes = { ok: false, reason: 'skipped' };
-  const candidatesToRender = scored.slice(0, 6);
-  let unavailableCount = 0;
+  const candidatesToRender = scored.slice(0, 8);
+  let rejectedImgCount = 0;
+  const rejectedReasons = [];
 
   for (const cand of candidatesToRender) {
     const candFormatted = buildOrganicCaptionWithMethod(selection, cand.deal, env);
@@ -418,8 +492,12 @@ async function runInstagramViralPipeline({
       cardRes = tryCard;
       break;
     }
-    if (tryCard.reason === 'product_image_unavailable') {
-      unavailableCount += 1;
+    const isVisualReject =
+      tryCard.reason === 'product_image_unavailable' ||
+      String(tryCard.reason || '').startsWith('visual_qa_rejected:');
+    if (isVisualReject) {
+      rejectedImgCount += 1;
+      rejectedReasons.push(`${cand.virality.store}:${String(tryCard.reason).replace('visual_qa_rejected:', '')}`);
       continue;
     }
     // Se falhou por motivo não relacionado à imagem do candidato (ex.: skip em teste/ram guard), para na 1ª
@@ -429,16 +507,37 @@ async function runInstagramViralPipeline({
     break;
   }
 
-  // Se TODAS as imagens testadas estavam inacessíveis, aborta antes do Make para evitar erro 36003/download na Meta
-  if (!cardRes.ok && unavailableCount === candidatesToRender.length) {
-    markAgent(state, '04_visual_card_studio', 'ERRO_IMG', `Todas as ${unavailableCount} imagens inacessíveis; envio abortado com segurança`, nowIso);
+  if (rejectedImgCount > 0) {
+    state.placeholdersBlocked = (state.placeholdersBlocked || 0) + rejectedImgCount;
+  }
+
+  // Se TODAS as imagens testadas foram rejeitadas pelo Agente 11, aborta com segurança antes do Make
+  if (!cardRes.ok && rejectedImgCount === candidatesToRender.length) {
+    markAgent(
+      state,
+      '11_visual_qa_inspector',
+      'BLOQUEADO',
+      `${rejectedImgCount} fotos rejeitadas (${rejectedReasons.slice(0, 2).join(', ')})`,
+      nowIso
+    );
+    markAgent(state, '04_visual_card_studio', 'ERRO_IMG', `Todas as ${rejectedImgCount} fotos falharam no Visual QA`, nowIso);
     saveAgentsState(state, statePath);
     return {
       ok: false,
       reason: 'all_candidate_images_unavailable',
-      o_que_mudou_proximo_ciclo: 'Nenhuma foto dos candidatos pôde ser baixada com segurança; próximo ciclo testará outras lojas.'
+      o_que_mudou_proximo_ciclo: `Agente 11 bloqueou ${rejectedImgCount} fotos inválidas/placeholder (${rejectedReasons.slice(0, 2).join(', ')}); próximo ciclo testará novos produtos.`
     };
   }
+
+  markAgent(
+    state,
+    '11_visual_qa_inspector',
+    'OK',
+    rejectedImgCount > 0
+      ? `${rejectedImgCount} placeholder/erro pulado (${rejectedReasons[0]}) -> ${winner.virality.store} aprovado`
+      : `Foto real verificada (${winner.virality.store}) • zero placeholder`,
+    nowIso
+  );
 
   markAgent(
     state,
@@ -546,6 +645,19 @@ async function runInstagramViralPipeline({
     agentsActive: INSTAGRAM_VIRAL_AGENTS.length
   };
 
+  // Agente 12: Auditor Pré-Publicação Zero-Edição (trava final de 7 pontos antes do Make)
+  const gate = runPrePublishQualityGate(payload, cardRes);
+  if (!gate.ok) {
+    markAgent(state, '12_prepublish_quality_gate', 'BLOQUEADO', `Reprovado: ${gate.issues.join(', ')}`, nowIso);
+    saveAgentsState(state, statePath);
+    return {
+      ok: false,
+      reason: `quality_gate_blocked:${gate.issues.join(',')}`,
+      o_que_mudou_proximo_ciclo: `Agente 12 bloqueou envio imperfeito (${gate.issues.join(', ')}) para evitar edição manual no Instagram.`
+    };
+  }
+  markAgent(state, '12_prepublish_quality_gate', 'OK', `7/7 travas aprovadas (${imageMode} • zero edição)`, nowIso);
+
   if (dryRun) {
     markAgent(state, '09_resilient_publisher', 'DRY_RUN', `Modo simulação (${imageMode})`, nowIso);
     markAgent(state, '10_viral_learning_analyst', 'DRY_RUN', `Score ${winner.virality.viralScore}/100 validado`, nowIso);
@@ -604,7 +716,10 @@ async function runInstagramViralPipeline({
   }
 
   // Sucesso total!
-  markAgent(state, '09_resilient_publisher', 'OK', `Webhook HTTP ${res.status || 200} (${imageMode})`, nowIso);
+  const pubNote = uploadFailureReason
+    ? `Webhook HTTP ${res.status || 200} (${imageMode} | cdn: ${uploadFailureReason.slice(0, 35)})`
+    : `Webhook HTTP ${res.status || 200} (${imageMode})`;
+  markAgent(state, '09_resilient_publisher', 'OK', pubNote, nowIso);
   state.totalCycles = (state.totalCycles || 0) + 1;
   const prodKey = normalizeProductDedupKey(winner.deal.title);
   const prevKeys = Array.isArray(state.recentProductKeys) ? state.recentProductKeys : [];
@@ -655,8 +770,8 @@ async function runInstagramViralPipeline({
 function buildViralAgentsStatusReport(statePath = DEFAULT_AGENTS_STATE_PATH) {
   const st = loadAgentsState(statePath);
   const lines = [
-    `🚀 *10 AGENTES DE CRESCIMENTO VIRAL — INSTAGRAM (@precos.smart)*`,
-    `📊 Ciclos concluídos: *${st.totalCycles || 0}* • Cards 4:5 gerados: *${st.cardsRendered || 0}* • Uploads HTTPS: *${st.cdnUploadsOk || 0}*`,
+    `🚀 *${INSTAGRAM_VIRAL_AGENTS.length} AGENTES DE CRESCIMENTO VIRAL & QA — INSTAGRAM (@precos.smart)*`,
+    `📊 Ciclos concluídos: *${st.totalCycles || 0}* • Cards 4:5 gerados: *${st.cardsRendered || 0}* • Uploads HTTPS: *${st.cdnUploadsOk || 0}* • Placeholders bloqueados: *${st.placeholdersBlocked || 0}*`,
     ``
   ];
   for (const meta of INSTAGRAM_VIRAL_AGENTS) {
@@ -677,6 +792,7 @@ module.exports = {
   buildDynamicViralHashtags,
   evaluateTimingSlot,
   loadAgentsState,
+  runPrePublishQualityGate,
   runInstagramViralPipeline,
   buildViralAgentsStatusReport
 };

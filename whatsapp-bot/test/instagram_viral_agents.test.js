@@ -11,10 +11,16 @@ const {
   INSTAGRAM_VIRAL_AGENTS,
   scoreDealVirality,
   buildDynamicViralHashtags,
+  runPrePublishQualityGate,
   runInstagramViralPipeline,
   buildViralAgentsStatusReport
 } = require('../instagramViralAgents');
-const { renderInstagramPromoCard, CARD_W, CARD_H } = require('../instagramCardRenderer');
+const {
+  renderInstagramPromoCard,
+  inspectProductImageQuality,
+  CARD_W,
+  CARD_H
+} = require('../instagramCardRenderer');
 
 function makeTempPaths() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-viral-'));
@@ -25,10 +31,10 @@ function makeTempPaths() {
   };
 }
 
-test('1. Registro completo dos 10 Agentes de Crescimento Viral no Instagram', () => {
-  assert.equal(INSTAGRAM_VIRAL_AGENTS.length, 10);
+test('1. Registro completo dos 12 Agentes de Crescimento Viral & QA no Instagram', () => {
+  assert.equal(INSTAGRAM_VIRAL_AGENTS.length, 12);
   const ids = new Set(INSTAGRAM_VIRAL_AGENTS.map((a) => a.id));
-  assert.equal(ids.size, 10);
+  assert.equal(ids.size, 12);
 });
 
 test('2. Agentes 01 & 02 (Radar Viral + Quedas Reais) priorizam queda forte em produto viral', () => {
@@ -142,13 +148,13 @@ test('5. Pipeline completo dos 10 agentes escolhe o item mais viral, renderiza c
   assert.match(result.title, /Air Fryer/i);
   assert.equal(result.imageUrl, 'https://files.catbox.moe/testcard.jpg');
   assert.equal(result.imageMode, 'studio_card_4x5_catbox.moe');
-  assert.equal(receivedPayload.agentsActive, 10);
+  assert.equal(receivedPayload.agentsActive, 12);
   assert.doesNotMatch(receivedPayload.caption, /\bAPI\b|\(API\)/i);
   assert.match(receivedPayload.caption, /#achadinhoscasa/);
   assert.match(receivedPayload.caption, /#publi/);
 
   const report = buildViralAgentsStatusReport(statePath);
-  assert.match(report, /10 AGENTES DE CRESCIMENTO VIRAL/);
+  assert.match(report, /12 AGENTES DE CRESCIMENTO VIRAL/);
   assert.match(report, /Ciclos concluídos: \*1\*/);
 });
 
@@ -308,4 +314,74 @@ test('8. Se foto do 1º candidato falhar, pula automaticamente para o 2º candid
   });
   assert.equal(r2.ok, false);
   assert.equal(r2.reason, 'cdn_failed_unsafe_raw_aspect_0.55');
+});
+
+test('9. Agente 11 (Visual QA Anti-Placeholder) bloqueia logo Puma "Picture coming soon" / imagem lisa e aprova foto real', async () => {
+  // Simula imagem lisa / logo simples (baixa entropia < 1.35)
+  const flatPlaceholder = await sharp({
+    create: { width: 800, height: 800, channels: 3, background: { r: 255, g: 255, b: 255 } }
+  })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+
+  const qaFlat = await inspectProductImageQuality(flatPlaceholder, 'https://example.com/item.jpg', {});
+  assert.equal(qaFlat.ok, false);
+  assert.match(qaFlat.reason, /low_entropy_placeholder|flat_blank_image|file_too_small/);
+
+  // Simula cabeçalho no-store típico do placeholder da Puma
+  const fakeRealNoise = Buffer.alloc(400 * 400 * 3);
+  for (let i = 0; i < fakeRealNoise.length; i++) fakeRealNoise[i] = (i * 73 + (i >> 3) * 29) & 255;
+  const texturedImg = await sharp(fakeRealNoise, { raw: { width: 400, height: 400, channels: 3 } })
+    .jpeg({ quality: 88 })
+    .toBuffer();
+
+  const qaPumaNoStore = await inspectProductImageQuality(
+    texturedImg,
+    'https://images.puma.net/images/023745/01/sv01/fnd/BRA/',
+    { 'cache-control': 'no-cache, no-store', 'x-cache': 'PRIVATE_NOSTORE' }
+  );
+  assert.equal(qaPumaNoStore.ok, false);
+  assert.equal(qaPumaNoStore.reason, 'puma_placeholder_coming_soon');
+
+  const qaReal = await inspectProductImageQuality(
+    texturedImg,
+    'https://images.puma.net/images/374915/01/sv01/fnd/BRA/',
+    { 'cache-control': 'public, max-age=31536000', 'x-cache': 'TCP_HIT' }
+  );
+  assert.equal(qaReal.ok, true);
+  assert.ok(qaReal.entropy >= 1.35);
+});
+
+test('10. Agente 12 (Auditor Pré-Publicação Zero-Edição) bloqueia vazamento técnico, preço inválido ou falta de #publi', () => {
+  const bad = runPrePublishQualityGate({
+    imageUrl: 'https://iili.io/card.jpg',
+    imageMode: 'studio_card_4x5_iili.io',
+    title: 'Creatina Dark Lab 300g',
+    price: 'R$ 39,90',
+    oldPrice: 'R$ 10,00',
+    discountPercent: 95,
+    caption: 'Oferta na Mercado Livre (Ao Vivo) por undefined! Confira no site precosmart.pages.dev #mercadolivreaovivo',
+    hashtags: ['#mercadolivreaovivo', '#precosmart']
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.issues.includes('vazamento_tag_tecnica_legenda'));
+  assert.ok(bad.issues.includes('valor_invalido_legenda'));
+  assert.ok(bad.issues.includes('erro_preposicao_ml'));
+  assert.ok(bad.issues.includes('hashtag_tecnica_vazada'));
+  assert.ok(bad.issues.includes('falta_publi_ou_afiliado'));
+  assert.ok(bad.issues.includes('preco_anterior_menor_que_atual'));
+  assert.ok(bad.issues.includes('desconto_suspeito_95pct'));
+
+  const good = runPrePublishQualityGate({
+    imageUrl: 'https://iili.io/card.jpg',
+    imageMode: 'studio_card_4x5_iili.io',
+    title: 'Fone JBL Tune 520BT Bluetooth',
+    price: 'R$ 189,90',
+    oldPrice: 'R$ 299,90',
+    discountPercent: 37,
+    caption: 'Olha essa queda real hoje no Fone JBL Tune 520BT na Amazon Brasil!\nDe R$ 299,90 por R$ 189,90.\n🔗 LINK NA BIO: precosmart.pages.dev\n🤝 Divulgação como afiliado oficial.\n#techbrasil #amazon #precosmart #publi #afiliado',
+    hashtags: ['#techbrasil', '#amazon', '#precosmart', '#publi', '#afiliado']
+  });
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.issues, []);
 });
