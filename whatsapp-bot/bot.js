@@ -4964,6 +4964,12 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
         for (const src of brandSources) {
           const list = Array.isArray(awinData[src.key]) ? awinData[src.key] : [];
           if (list.length === 0) continue;
+          const parseAwinBRL = (val) => {
+            if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+            const s = String(val || '').replace(/[^\d.,]/g, '').trim();
+            if (!s) return 0;
+            return s.includes(',') ? (parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0) : (parseFloat(s) || 0);
+          };
           // Escolhe 2 itens distintos com foto válida e preço real por marca
           const startIdx = offsetSeed % list.length;
           let added = 0;
@@ -4972,12 +4978,12 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
             const img = String(p?.imageUrl || p?.image || '').trim().replace(/^http:\/\//i, 'https://');
             if (!p?.title || !/^https:\/\//i.test(img)) continue;
             if (/fbitsstatic\.net|medicamento|\.webp(?:\?|$)/i.test(img)) continue;
-            const cur = Number(p.priceNum || p.price || 0);
-            const old = Number(p.oldPriceNum || p.oldPrice || 0);
+            const cur = parseAwinBRL(p.priceCurrent || p.priceNum || p.price);
+            const old = parseAwinBRL(p.priceOriginal || p.oldPriceNum || p.oldPrice);
             if (!(cur > 15)) continue;
             const fmtPrice = `R$ ${cur.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
             const fmtOld = old > cur ? `R$ ${old.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
-            const disc = old > cur ? Math.round(((old - cur) / old) * 100) : Number(p.discountPercent || 0);
+            const disc = old > cur ? Math.round(((old - cur) / old) * 100) : (parseInt(String(p.discount || p.discountPercent || '0').replace(/[^\d]/g, ''), 10) || 0);
             rawPool.push({
               title: String(p.title).trim(),
               store: src.store,
@@ -4985,7 +4991,7 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
               oldPrice: fmtOld,
               discountPercent: disc,
               imageUrl: img,
-              url: p.affiliateUrl || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
+              url: p.deeplinkTracking || p.affiliateUrl || p.deeplink || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
               text: `${p.title}\nPOR: ${fmtPrice}`
             });
             added++;
