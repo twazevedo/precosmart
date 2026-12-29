@@ -4955,64 +4955,65 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
 
     const rawPool = [];
     try {
-      const awinPath = path.join(__dirname, 'awinDealsData.json');
-      if (fs.existsSync(awinPath)) {
-        const awinData = JSON.parse(fs.readFileSync(awinPath, 'utf8'));
-        const brandSources = [
-          { key: 'nikeDeals',      store: 'Nike Brasil' },
-          { key: 'kabumDeals',     store: 'KaBuM' },
-          { key: 'pumaDeals',      store: 'Puma Brasil' },
-          { key: 'mizunoDeals',    store: 'Mizuno Brasil' },
-          { key: 'olympikusDeals', store: 'Olympikus' },
-          { key: 'ceaDeals',       store: 'C&A Brasil' },
-          { key: 'lgDeals',        store: 'LG Brasil' },
-          { key: 'legoDeals',      store: 'LEGO Brasil' },
-          { key: 'decathlonDeals', store: 'Decathlon' },
-          { key: 'lacosteDeals',   store: 'Lacoste Brasil' }
-        ];
-        const offsetSeed = Math.floor(Date.now() / 60000);
-        for (const src of brandSources) {
-          const list = Array.isArray(awinData[src.key]) ? awinData[src.key] : [];
-          if (list.length === 0) continue;
-          const parseAwinBRL = (val) => {
-            if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
-            const s = String(val || '').replace(/[^\d.,]/g, '').trim();
-            if (!s) return 0;
-            return s.includes(',') ? (parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0) : (parseFloat(s) || 0);
+      const awinData = awinCatalog.awinMasterData || {};
+      const brandSources = [
+        { key: 'nikeDeals',      store: 'Nike Brasil' },
+        { key: 'kabumDeals',     store: 'KaBuM' },
+        { key: 'pumaDeals',      store: 'Puma Brasil' },
+        { key: 'mizunoDeals',    store: 'Mizuno Brasil' },
+        { key: 'olympikusDeals', store: 'Olympikus' },
+        { key: 'ceaDeals',       store: 'C&A Brasil' },
+        { key: 'lgDeals',        store: 'LG Brasil' },
+        { key: 'legoDeals',      store: 'LEGO Brasil' },
+        { key: 'decathlonDeals', store: 'Decathlon' },
+        { key: 'lacosteDeals',   store: 'Lacoste Brasil' },
+        { key: 'amazonDeals',    store: 'Amazon Brasil' },
+        { key: 'mlDeals',        store: 'Mercado Livre' },
+        { key: 'products',       store: '' }
+      ];
+      const offsetSeed = Math.floor(Date.now() / 60000);
+      const parseAwinBRL = (val) => {
+        if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+        const s = String(val || '').replace(/[^\d.,]/g, '').trim();
+        if (!s) return 0;
+        return s.includes(',') ? (parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0) : (parseFloat(s) || 0);
+      };
+      for (const src of brandSources) {
+        const list = Array.isArray(awinData[src.key]) ? awinData[src.key] : [];
+        if (list.length === 0) continue;
+        const startIdx = offsetSeed % list.length;
+        const discountedItems = [];
+        const fallbackItems = [];
+        for (let step = 0; step < Math.min(list.length, 160) && discountedItems.length < 2; step++) {
+          const p = list[(startIdx + step * 7) % list.length];
+          const img = String(p?.imageUrl || p?.image || '').trim().replace(/^http:\/\//i, 'https://');
+          if (!p?.title || !/^https:\/\//i.test(img)) continue;
+          if (/fbitsstatic\.net|medicamento|coming[-_ ]?soon|placeholder/i.test(img)) continue;
+          const cur = parseAwinBRL(p.priceCurrent || p.priceNum || p.price);
+          const old = parseAwinBRL(p.priceOriginal || p.oldPriceNum || p.oldPrice);
+          if (!(cur > 15)) continue;
+          const fmtPrice = `R$ ${cur.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          const fmtOld = old > cur ? `R$ ${old.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+          const disc = old > cur ? Math.round(((old - cur) / old) * 100) : (parseInt(String(p.discount || p.discountPercent || '0').replace(/[^\d]/g, ''), 10) || 0);
+          const itemObj = {
+            title: String(p.title).trim(),
+            store: src.store || String(p.advertiser || p.store || 'Loja Parceira Oficial').trim(),
+            price: fmtPrice,
+            oldPrice: fmtOld,
+            discountPercent: disc,
+            imageUrl: img,
+            url: p.deeplinkTracking || p.affiliateUrl || p.deeplink || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
+            text: `${p.title}\nPOR: ${fmtPrice}`
           };
-          // Prioriza fortemente 2 itens distintos COM DESCONTO REAL (>=15% OFF) e foto válida por marca
-          const startIdx = offsetSeed % list.length;
-          const discountedItems = [];
-          const fallbackItems = [];
-          for (let step = 0; step < Math.min(list.length, 160) && discountedItems.length < 2; step++) {
-            const p = list[(startIdx + step * 7) % list.length];
-            const img = String(p?.imageUrl || p?.image || '').trim().replace(/^http:\/\//i, 'https://');
-            if (!p?.title || !/^https:\/\//i.test(img)) continue;
-            if (/fbitsstatic\.net|medicamento|coming[-_ ]?soon|placeholder/i.test(img)) continue;
-            const cur = parseAwinBRL(p.priceCurrent || p.priceNum || p.price);
-            const old = parseAwinBRL(p.priceOriginal || p.oldPriceNum || p.oldPrice);
-            if (!(cur > 15)) continue;
-            const fmtPrice = `R$ ${cur.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-            const fmtOld = old > cur ? `R$ ${old.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
-            const disc = old > cur ? Math.round(((old - cur) / old) * 100) : (parseInt(String(p.discount || p.discountPercent || '0').replace(/[^\d]/g, ''), 10) || 0);
-            const itemObj = {
-              title: String(p.title).trim(),
-              store: src.store,
-              price: fmtPrice,
-              oldPrice: fmtOld,
-              discountPercent: disc,
-              imageUrl: img,
-              url: p.deeplinkTracking || p.affiliateUrl || p.deeplink || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
-              text: `${p.title}\nPOR: ${fmtPrice}`
-            };
-            if (disc >= 15) discountedItems.push(itemObj);
-            else if (fallbackItems.length < 1) fallbackItems.push(itemObj);
-          }
-          const picked = discountedItems.length > 0 ? discountedItems : fallbackItems;
-          for (const it of picked) rawPool.push(it);
+          if (disc >= 15) discountedItems.push(itemObj);
+          else if (fallbackItems.length < 1) fallbackItems.push(itemObj);
         }
+        const picked = discountedItems.length > 0 ? discountedItems : fallbackItems;
+        for (const it of picked) rawPool.push(it);
       }
-    } catch (_) {}
+    } catch (e) {
+      logEntry('WARN', `Erro ao coletar pool Awin para Instagram: ${e.message}`);
+    }
 
     // 2. Complementa em paralelo com Shopee + Amazon + ML ao vivo (timeout curto de 10s, sem travar se demorar)
     const liveExtras = await Promise.all([
