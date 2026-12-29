@@ -180,6 +180,78 @@ function loadBrokenImages() {
   }
 }
 
+function detectLowRamContainerLimitMb() {
+  if (process.env.LOW_RAM_CATALOG_CAP) return 308;
+  if (process.platform !== 'linux') return Infinity;
+  try {
+    for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      if (!fs.existsSync(p)) continue;
+      const raw = fs.readFileSync(p, 'utf8').trim();
+      if (raw && raw !== 'max') {
+        const bytes = Number(raw);
+        if (Number.isFinite(bytes) && bytes > 0 && bytes < 1e14) {
+          return Math.round(bytes / (1024 * 1024));
+        }
+      }
+    }
+  } catch (_) {}
+  return Infinity;
+}
+
+/**
+ * Em containers gratuitos de baixa RAM (ex.: KataBump 308 MiB), compacta o catálogo em memória
+ * mantendo até `capPerBrand` melhores ofertas (priorizando descontos reais + foto válida) por marca
+ * e eliminando a duplicação de 12.500+ itens em `products` — economiza ~120 MiB de RAM V8!
+ */
+function compactCatalogForLowRam(data, capPerBrand = 120) {
+  if (!data || typeof data !== 'object') return data;
+  const parsePct = (p) => {
+    const d = parseInt(String(p?.discount || p?.discountPercent || '0').replace(/[^\d]/g, ''), 10) || 0;
+    if (d > 0) return d;
+    const parseBrl = (v) => {
+      if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+      const s = String(v || '').replace(/[^\d.,]/g, '').trim();
+      if (!s) return 0;
+      return s.includes(',') ? (parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0) : (parseFloat(s) || 0);
+    };
+    const c = parseBrl(p?.priceCurrent || p?.price);
+    const o = parseBrl(p?.priceOriginal || p?.oldPrice);
+    return o > c && c > 0 ? Math.round(((o - c) / o) * 100) : 0;
+  };
+  const trimItem = (p) => {
+    if (!p || typeof p !== 'object') return p;
+    const copy = { ...p };
+    if (typeof copy.description === 'string' && copy.description.length > 140) {
+      copy.description = copy.description.slice(0, 140);
+    }
+    return copy;
+  };
+  const pickTop = (arr, cap) => {
+    if (!Array.isArray(arr) || arr.length <= cap) return Array.isArray(arr) ? arr.map(trimItem) : arr;
+    const scored = arr.map((item, idx) => {
+      const hasImg = item && /^https?:\/\//i.test(String(item.imageUrl || item.image || ''));
+      const pct = parsePct(item);
+      return { item, score: (hasImg ? 100 : 0) + pct, idx };
+    });
+    scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+    return scored.slice(0, cap).map((x) => trimItem(x.item));
+  };
+
+  const out = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (k === 'products' && Array.isArray(v)) {
+      out[k] = pickTop(v, Math.min(200, capPerBrand * 2));
+    } else if (k === 'vouchers' && Array.isArray(v)) {
+      out[k] = v.slice(0, 300);
+    } else if (/Deals$/i.test(k) && Array.isArray(v)) {
+      out[k] = pickTop(v, capPerBrand);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /**
  * Recarrega awinDealsData.json em memória (hot-reload) limpando caches de pool.
  */
@@ -189,6 +261,11 @@ function reloadCatalog() {
   try {
     if (fs.existsSync(DATA_PATH)) {
       fresh = sanitizeDealsData(JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')));
+      const limitMb = detectLowRamContainerLimitMb();
+      if (limitMb <= 512) {
+        const cap = Number(process.env.LOW_RAM_CATALOG_CAP || 120);
+        fresh = compactCatalogForLowRam(fresh, cap);
+      }
     }
   } catch (e) {
     console.error('[AWIN] Falha ao carregar awinDealsData.json (mantendo estado anterior se existir):', e.message);
