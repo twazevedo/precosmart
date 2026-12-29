@@ -359,15 +359,18 @@ async function synthesizeVoiceScenes(script, tmpDir, opts = {}) {
   const pyBins = process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python'];
   let lastErr = '';
   for (const py of pyBins) {
-    try {
-      await execFileAsync(py, [TTS_SCRIPT, cfgPath, tmpDir], { timeout: 45000 });
-      const manifestPath = path.join(tmpDir, 'tts_manifest.json');
-      if (fs.existsSync(manifestPath)) {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        return { ok: true, voice: manifest.voice || script.voice, scenes: manifest.scenes || [] };
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await execFileAsync(py, [TTS_SCRIPT, cfgPath, tmpDir], { timeout: 45000 });
+        const manifestPath = path.join(tmpDir, 'tts_manifest.json');
+        if (fs.existsSync(manifestPath)) {
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          return { ok: true, voice: manifest.voice || script.voice, scenes: manifest.scenes || [] };
+        }
+      } catch (e) {
+        lastErr = String(e?.stderr || e?.message || 'py_err').slice(0, 100);
+        if (attempt === 1) await new Promise((r) => setTimeout(r, 1200));
       }
-    } catch (e) {
-      lastErr = String(e?.stderr || e?.message || 'py_err').slice(0, 100);
     }
   }
   return { ok: false, reason: `tts_unavailable:${lastErr}` };
