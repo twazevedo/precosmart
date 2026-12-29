@@ -4934,49 +4934,87 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
 
   instagramPostInFlight = true;
   try {
-    const brandIndex = Math.floor(Date.now() / 60000) % 40;
-    const getters = [
-      () => getSpecificShopeeDeal(),
-      () => getSpecificAmazonDeal(),
-      () => getSpecificMLDeal(),
-      () => awinCatalog.getNextBrandDeal('nike'),
-      () => awinCatalog.getNextBrandDeal('kabum'),
-      () => awinCatalog.getNextBrandDeal('puma'),
-      () => awinCatalog.getNextBrandDeal('stanley'),
-      () => awinCatalog.getNextBrandDeal('mizuno'),
-      () => awinCatalog.getNextBrandDeal('olympikus'),
-      () => awinCatalog.getNextBrandDeal('lg'),
-      () => getSpecificCeaDeal(brandIndex)
-    ];
-    // Rotaciona ordem pelo minuto para diversificar marcas a cada disparo
-    const shift = Math.floor(Date.now() / 60000) % getters.length;
-    const rotated = [...getters.slice(shift), ...getters.slice(0, shift)];
-
-    // Coleta candidatos reais de TODAS as marcas em PARALELO com timeout de 15s por marca (nunca trava!)
+    // 1. Coleta instantânea (~2ms, ZERO chamadas ao encurtador Awin/tidd.ly!) de até 10 marcas reais do catálogo local
+    const candidates = [];
+    const seenTitles = new Set();
     const withTimeout = (promise, ms) =>
       Promise.race([
         Promise.resolve().then(() => promise),
         new Promise((resolve) => setTimeout(() => resolve(null), ms))
       ]);
 
-    const rawDeals = await Promise.all(
-      rotated.map((fn) => withTimeout(Promise.resolve().then(() => fn()).catch(() => null), 15000))
-    );
+    const rawPool = [];
+    try {
+      const awinPath = path.join(__dirname, 'awinDealsData.json');
+      if (fs.existsSync(awinPath)) {
+        const awinData = JSON.parse(fs.readFileSync(awinPath, 'utf8'));
+        const brandSources = [
+          { key: 'nikeDeals',      store: 'Nike Brasil' },
+          { key: 'kabumDeals',     store: 'KaBuM' },
+          { key: 'pumaDeals',      store: 'Puma Brasil' },
+          { key: 'mizunoDeals',    store: 'Mizuno Brasil' },
+          { key: 'olympikusDeals', store: 'Olympikus' },
+          { key: 'ceaDeals',       store: 'C&A Brasil' },
+          { key: 'lgDeals',        store: 'LG Brasil' },
+          { key: 'legoDeals',      store: 'LEGO Brasil' },
+          { key: 'decathlonDeals', store: 'Decathlon' },
+          { key: 'lacosteDeals',   store: 'Lacoste Brasil' }
+        ];
+        const offsetSeed = Math.floor(Date.now() / 60000);
+        for (const src of brandSources) {
+          const list = Array.isArray(awinData[src.key]) ? awinData[src.key] : [];
+          if (list.length === 0) continue;
+          // Escolhe 2 itens distintos com foto válida e preço real por marca
+          const startIdx = offsetSeed % list.length;
+          let added = 0;
+          for (let step = 0; step < Math.min(list.length, 40) && added < 2; step++) {
+            const p = list[(startIdx + step * 7) % list.length];
+            const img = String(p?.imageUrl || p?.image || '').trim().replace(/^http:\/\//i, 'https://');
+            if (!p?.title || !/^https:\/\//i.test(img)) continue;
+            if (/fbitsstatic\.net|medicamento|\.webp(?:\?|$)/i.test(img)) continue;
+            const cur = Number(p.priceNum || p.price || 0);
+            const old = Number(p.oldPriceNum || p.oldPrice || 0);
+            if (!(cur > 15)) continue;
+            const fmtPrice = `R$ ${cur.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const fmtOld = old > cur ? `R$ ${old.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+            const disc = old > cur ? Math.round(((old - cur) / old) * 100) : Number(p.discountPercent || 0);
+            rawPool.push({
+              title: String(p.title).trim(),
+              store: src.store,
+              price: fmtPrice,
+              oldPrice: fmtOld,
+              discountPercent: disc,
+              imageUrl: img,
+              url: p.affiliateUrl || p.url || (process.env.PUBLIC_SITE_URL || 'https://precosmart.pages.dev'),
+              text: `${p.title}\nPOR: ${fmtPrice}`
+            });
+            added++;
+          }
+        }
+      }
+    } catch (_) {}
 
-    const candidates = [];
-    const seenTitles = new Set();
-    const imgChecks = await Promise.all(
-      rawDeals.map(async (d) => {
-        if (!d || !d.title || !d.imageUrl) return null;
-        const text = d.text || d.formattedText || '';
-        const check = validateOfferBeforeDispatch({ ...d, text });
-        if (!check.valid) return null;
-        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 8000);
+    // 2. Complementa em paralelo com Shopee + Amazon + ML ao vivo (timeout curto de 10s, sem travar se demorar)
+    const liveExtras = await Promise.all([
+      withTimeout(Promise.resolve().then(() => getSpecificShopeeDeal()).catch(() => null), 10000),
+      withTimeout(Promise.resolve().then(() => getSpecificAmazonDeal()).catch(() => null), 10000),
+      withTimeout(Promise.resolve().then(() => getSpecificMLDeal()).catch(() => null), 10000)
+    ]);
+    for (const d of liveExtras) {
+      if (d && d.title && d.imageUrl) {
+        rawPool.push({ ...d, imageUrl: String(d.imageUrl).replace(/^http:\/\//i, 'https://') });
+      }
+    }
+
+    // 3. Valida até 12 candidatos distintos (HEAD rápido 5s em paralelo)
+    const checked = await Promise.all(
+      rawPool.slice(0, 18).map(async (d) => {
+        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 5000);
         if (!imgOk) return null;
-        return { ...d, text };
+        return d;
       })
     );
-    for (const d of imgChecks) {
+    for (const d of checked) {
       if (!d) continue;
       const normTitle = String(d.title).toLowerCase().slice(0, 40);
       if (seenTitles.has(normTitle)) continue;
