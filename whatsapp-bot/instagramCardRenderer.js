@@ -190,11 +190,11 @@ async function renderInstagramPromoCard(deal = {}, opts = {}) {
     return { ok: false, reason: 'sharp_unavailable' };
   }
 
-  // Guarda de segurança de memória em containers Linux enxutos (ex.: 308 MiB KataBump sem swap)
-  const headroomMb = getContainerMemoryHeadroomMb();
-  const minHeadroomMb = Number(opts.minHeadroomMb ?? 48);
-  if (Number.isFinite(headroomMb) && headroomMb < minHeadroomMb) {
-    return { ok: false, reason: `low_ram_guard_${headroomMb}mb` };
+  // Guarda de segurança de memória (evita OOM real sem bloquear containers com soft-limit cgroup 308 MiB + oom_disabled)
+  const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const maxRssMb = Number(opts.maxRssMb ?? process.env.IG_CARD_MAX_RSS_MB ?? 460);
+  if (Number.isFinite(maxRssMb) && rssMb > maxRssMb) {
+    return { ok: false, reason: `low_ram_guard_rss_${rssMb}mb` };
   }
 
   const productBuf = await fetchProductBuffer(deal.imageUrl, opts);

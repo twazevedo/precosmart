@@ -230,8 +230,21 @@ function loadAgentsState(statePath = DEFAULT_AGENTS_STATE_PATH) {
     cardsRendered: 0,
     cdnUploadsOk: 0,
     lastWinner: null,
+    recentProductKeys: [],
     agents
   };
+}
+
+function normalizeProductDedupKey(title) {
+  return String(title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 6)
+    .join(' ');
 }
 
 function saveAgentsState(state, statePath = DEFAULT_AGENTS_STATE_PATH) {
@@ -284,7 +297,7 @@ async function runInstagramViralPipeline({
   }
   markAgent(state, '08_timing_cadence_agent', 'OK', `Janela ${timing.slot} (${timing.brHour}h BRT) liberada`, nowIso);
 
-  // Agente 01 & 02: Radar Viral + Caçador de Quedas Reais
+  // Agente 01 & 02: Radar Viral + Caçador de Quedas Reais (com anti-repetição de produto recente)
   const validCandidates = Array.isArray(candidates)
     ? candidates.filter((d) => d && d.title && d.imageUrl)
     : [];
@@ -300,7 +313,12 @@ async function runInstagramViralPipeline({
     };
   }
 
-  const scored = validCandidates
+  const recentSet = new Set(Array.isArray(state.recentProductKeys) ? state.recentProductKeys : []);
+  if (state.lastWinner?.title) recentSet.add(normalizeProductDedupKey(state.lastWinner.title));
+  const freshCandidates = validCandidates.filter((d) => !recentSet.has(normalizeProductDedupKey(d.title)));
+  const rankingPool = freshCandidates.length > 0 ? freshCandidates : validCandidates;
+
+  const scored = rankingPool
     .map((deal) => ({ deal, virality: scoreDealVirality(deal) }))
     .sort((a, b) => b.virality.viralScore - a.virality.viralScore);
 
@@ -485,6 +503,9 @@ async function runInstagramViralPipeline({
   // Sucesso total!
   markAgent(state, '09_resilient_publisher', 'OK', `Webhook HTTP ${res.status || 200} (${imageMode})`, nowIso);
   state.totalCycles = (state.totalCycles || 0) + 1;
+  const prodKey = normalizeProductDedupKey(winner.deal.title);
+  const prevKeys = Array.isArray(state.recentProductKeys) ? state.recentProductKeys : [];
+  state.recentProductKeys = [...prevKeys.filter((k) => k !== prodKey), prodKey].slice(-30);
   state.lastWinner = {
     title: winner.deal.title,
     store: winner.virality.store,

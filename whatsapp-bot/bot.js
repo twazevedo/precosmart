@@ -5021,12 +5021,17 @@ function attachConsoleCommands() {
   // Fallback imune a TTY/wrapper de containers Docker/Pterodactyl: arquivo one-shot logs/cmd.trigger
   if (!cmdTriggerTimer) {
     cmdTriggerTimer = setInterval(() => {
-      if (isShuttingDown || !isConnected || !waSocket) return;
+      if (isShuttingDown) return;
       try {
         if (!fs.existsSync(CMD_TRIGGER_PATH)) return;
         const raw = fs.readFileSync(CMD_TRIGGER_PATH, 'utf8').trim();
+        if (!raw) {
+          try { fs.unlinkSync(CMD_TRIGGER_PATH); } catch (_) {}
+          return;
+        }
+        const needsWa = !/^(?:post-instagram|status)$/i.test(raw);
+        if (needsWa && (!isConnected || !waSocket)) return;
         try { fs.unlinkSync(CMD_TRIGGER_PATH); } catch (_) {}
-        if (!raw) return;
         for (const line of raw.split(/\r\n|\n|\r/)) {
           executeConsoleCommand(line);
         }
@@ -5078,9 +5083,10 @@ async function bootstrap() {
     });
   });
 
-  // 4. Inicia loops de fundo anti-sobreposição e keep-alive
+  // 4. Inicia loops de fundo anti-sobreposição, crons e keep-alive
   startKeepAlive();
   startBackgroundLoops();
+  setupCronJobs();
 
   // 5. Conecta no WhatsApp via Baileys
   await connectWhatsApp();
