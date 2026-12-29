@@ -663,8 +663,9 @@ async function produceCommercialReel(deal = {}, opts = {}) {
   const state = loadVideoAgentsState(statePath);
 
   const isLowRamLinux = process.platform === 'linux';
-  const W = opts.width || (isLowRamLinux ? 720 : 1080);
-  const H = opts.height || (isLowRamLinux ? 1280 : 1920);
+  // 720×1280 (HD 9:16 nativo Reels) mantém nitidez máxima abaixo de ~1.4 MB (zero erro 413 nos CDNs gratuitos e download instantâneo na Meta)
+  const W = opts.width || 720;
+  const H = opts.height || 1280;
   const fps = opts.fps || (isLowRamLinux ? 24 : 30);
 
   // V1: Diretor de Roteiro & Gancho AIDA
@@ -819,8 +820,8 @@ async function produceCommercialReel(deal = {}, opts = {}) {
       const fc = buildFilterWithSub(useAss);
       const baseArgs = ['-y', ...inputs, '-filter_complex', fc, '-map', '[vfinal]', '-map', '[afinal]'];
       const vCodecArgs = useNvenc
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr', '-cq', '27', '-b:v', '1100k', '-maxrate', '1600k', '-bufsize', '2400k', '-profile:v', 'main', '-g', String(fps * 2)]
-        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '27', '-maxrate', '1400k', '-bufsize', '2200k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
+        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr', '-cq', '28', '-b:v', '680k', '-maxrate', '950k', '-bufsize', '1400k', '-profile:v', 'main', '-g', String(fps * 2)]
+        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '28', '-maxrate', '900k', '-bufsize', '1400k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
       await execFileAsync('ffmpeg', [...baseArgs, ...vCodecArgs, ...tailArgs], { timeout: opts.ffmpegTimeoutMs || 90000 });
     };
 
