@@ -41,7 +41,7 @@ const DEFAULT_SEED_MEMORY = {
 
 function sanitizePublicStoreName(rawStore) {
   const cleaned = String(rawStore || '')
-    .replace(/\s*\(\s*(?:api|scraper|feed|bot|crawler|webhook|sync|auto)\s*\)\s*/gi, ' ')
+    .replace(/\s*\(\s*(?:api|scraper|feed|bot|crawler|webhook|sync|auto|ao\s*vivo)\s*\)\s*/gi, ' ')
     .replace(/\b(?:api|scraper|crawler|webhook)\b/gi, ' ')
     .replace(/\s*\(\s*\)\s*/g, ' ')
     .replace(/\s{2,}/g, ' ')

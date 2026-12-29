@@ -400,8 +400,8 @@ function buildMultipartBody(boundary, fields, fileField, filename, contentType, 
 }
 
 /**
- * Sobe um JPEG renderizado para CDN HTTPS público (catbox.moe) e confirma HEAD 200 image/jpeg
- * antes de entregar a URL ao Make.com / Instagram Graph API.
+ * Sobe um JPEG renderizado para CDN HTTPS público (1º ImgBB se configurado, 2º freeimage.host -> iili.io,
+ * 3º catbox.moe) e confirma HEAD 200 image/jpeg antes de entregar a URL ao Make.com / Instagram Graph API.
  */
 async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
   if (!Buffer.isBuffer(jpegBuffer) || jpegBuffer.length < 2000) {
@@ -409,7 +409,75 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
   }
   const httpClient = opts.httpClient || axios;
   const filename = opts.filename || `precosmart_ig_${Date.now()}.jpg`;
+  const timeoutMs = opts.timeoutMs || 15000;
+  const errors = [];
 
+  const verifyHeadJpeg = async (url) => {
+    const head = await httpClient.head(url, { timeout: 8000, validateStatus: () => true });
+    const ct = String(head.headers?.['content-type'] || '').toLowerCase();
+    return head.status === 200 && ct.includes('image/jpeg');
+  };
+
+  // 1. ImgBB (se IMGBB_API_KEY estiver configurada no ambiente)
+  const imgbbKey = String(opts.imgbbKey || process.env.IMGBB_API_KEY || '').trim();
+  if (imgbbKey) {
+    try {
+      const boundary = `----PSImgBB${Date.now()}${Math.floor(Math.random() * 9999)}`;
+      const body = buildMultipartBody(
+        boundary,
+        { key: imgbbKey, expiration: '86400' },
+        'image',
+        filename,
+        'image/jpeg',
+        jpegBuffer
+      );
+      const res = await httpClient.post('https://api.imgbb.com/1/upload', body, {
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        timeout: timeoutMs,
+        maxBodyLength: 10 * 1024 * 1024,
+        validateStatus: () => true
+      });
+      const url = String(res.data?.data?.url || '').trim();
+      if (res.status === 200 && /^https:\/\//i.test(url) && (await verifyHeadJpeg(url))) {
+        return { ok: true, url, host: 'imgbb' };
+      }
+      errors.push(`imgbb_${res.status}`);
+    } catch (err) {
+      errors.push(`imgbb_${err?.message || 'err'}`);
+    }
+  }
+
+  // 2. freeimage.host (CDN Cloudflare iili.io — HTTP 200 + Content-Length real + aceita IPs OVH/EU)
+  try {
+    const boundary = `----PSFI${Date.now()}${Math.floor(Math.random() * 9999)}`;
+    const fiKey = String(opts.freeimageKey || process.env.FREEIMAGE_API_KEY || '6d207e02198a847aa98d0a2a901485a5').trim();
+    const body = buildMultipartBody(
+      boundary,
+      { key: fiKey, action: 'upload', format: 'json' },
+      'source',
+      filename,
+      'image/jpeg',
+      jpegBuffer
+    );
+    const res = await httpClient.post('https://freeimage.host/api/1/upload', body, {
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'User-Agent': 'Mozilla/5.0 (compatible; PrecoSmartBot/3.0)'
+      },
+      timeout: timeoutMs,
+      maxBodyLength: 10 * 1024 * 1024,
+      validateStatus: () => true
+    });
+    const url = String(res.data?.image?.url || '').trim();
+    if (res.status === 200 && /^https:\/\/iili\.io\/.+\.(?:jpe?g|png)$/i.test(url) && (await verifyHeadJpeg(url))) {
+      return { ok: true, url, host: 'iili.io' };
+    }
+    errors.push(`freeimage_${res.status}`);
+  } catch (err) {
+    errors.push(`freeimage_${err?.message || 'err'}`);
+  }
+
+  // 3. Fallback: catbox.moe
   try {
     const boundary = `----PSCard${Date.now()}${Math.floor(Math.random() * 9999)}`;
     const body = buildMultipartBody(
@@ -420,33 +488,29 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
       'image/jpeg',
       jpegBuffer
     );
-
     const res = await httpClient.post('https://catbox.moe/user/api.php', body, {
       headers: {
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
         'User-Agent': 'PrecoSmartBot/3.0'
       },
-      timeout: opts.timeoutMs || 15000,
+      timeout: timeoutMs,
       maxBodyLength: 10 * 1024 * 1024,
       validateStatus: () => true
     });
-
     const uploadedUrl = String(res.data || '').trim();
-    if (res.status !== 200 || !/^https:\/\/files\.catbox\.moe\/.+\.(?:jpe?g|png)$/i.test(uploadedUrl)) {
-      return { ok: false, reason: `catbox_http_${res.status}`, detail: uploadedUrl.slice(0, 120) };
+    if (
+      res.status === 200 &&
+      /^https:\/\/files\.catbox\.moe\/.+\.(?:jpe?g|png)$/i.test(uploadedUrl) &&
+      (await verifyHeadJpeg(uploadedUrl))
+    ) {
+      return { ok: true, url: uploadedUrl, host: 'catbox.moe' };
     }
-
-    // Valida acessibilidade direta com Content-Type image/jpeg para Meta/Instagram
-    const head = await httpClient.head(uploadedUrl, { timeout: 8000, validateStatus: () => true });
-    const ct = String(head.headers?.['content-type'] || '').toLowerCase();
-    if (head.status !== 200 || !ct.includes('image/jpeg')) {
-      return { ok: false, reason: `head_invalid_${head.status}_${ct}` };
-    }
-
-    return { ok: true, url: uploadedUrl, host: 'catbox.moe' };
+    errors.push(`catbox_${res.status}`);
   } catch (err) {
-    return { ok: false, reason: err?.message || 'upload_failed' };
+    errors.push(`catbox_${err?.message || 'err'}`);
   }
+
+  return { ok: false, reason: errors.join(' | ') || 'upload_failed' };
 }
 
 module.exports = {
