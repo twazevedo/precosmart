@@ -451,29 +451,33 @@ async function uploadReelToPublicHttps(mp4Buffer, opts = {}) {
 
   const verifyHeadMp4 = async (url) => {
     const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36';
-    try {
-      const head = await httpClient.head(url, { timeout: 12000, validateStatus: () => true, headers: { 'User-Agent': ua } });
-      const ct = String(head.headers?.['content-type'] || '').toLowerCase();
-      const cl = Number(head.headers?.['content-length'] || 0);
-      if (head.status === 200 && (ct.includes('video/mp4') || ct.includes('application/octet-stream')) && cl >= 20000) {
-        return true;
-      }
-    } catch (_) {}
-    // Fallback para hosts que devolvem Content-Length: 0 no HEAD (ex.: catbox.moe) — valida GET Range 0-31 + assinatura MP4 'ftyp'
-    try {
-      const rng = await httpClient.get(url, {
-        timeout: 12000,
-        responseType: 'arraybuffer',
-        validateStatus: () => true,
-        headers: { 'User-Agent': ua, Range: 'bytes=0-31' }
-      });
-      const ct = String(rng.headers?.['content-type'] || '').toLowerCase();
-      const headBuf = Buffer.from(rng.data || []);
-      const hasMp4Sig = headBuf.length >= 12 && headBuf.slice(4, 8).toString('ascii') === 'ftyp';
-      return (rng.status === 200 || rng.status === 206) && (hasMp4Sig || ct.includes('video/mp4'));
-    } catch (_) {
-      return false;
+    for (let checkTry = 1; checkTry <= 3; checkTry++) {
+      try {
+        const head = await httpClient.head(url, { timeout: 12000, validateStatus: () => true, headers: { 'User-Agent': ua } });
+        const ct = String(head.headers?.['content-type'] || '').toLowerCase();
+        const cl = Number(head.headers?.['content-length'] || 0);
+        if (head.status === 200 && (ct.includes('video/mp4') || ct.includes('application/octet-stream')) && cl >= 20000) {
+          return true;
+        }
+      } catch (_) {}
+      // Fallback para hosts que devolvem Content-Length: 0 no HEAD ou levam ~2s para propagar (ex.: catbox.moe)
+      try {
+        const rng = await httpClient.get(url, {
+          timeout: 12000,
+          responseType: 'arraybuffer',
+          validateStatus: () => true,
+          headers: { 'User-Agent': ua, Range: 'bytes=0-31' }
+        });
+        const ct = String(rng.headers?.['content-type'] || '').toLowerCase();
+        const headBuf = Buffer.from(rng.data || []);
+        const hasMp4Sig = headBuf.length >= 12 && headBuf.slice(4, 8).toString('ascii') === 'ftyp';
+        if ((rng.status === 200 || rng.status === 206) && (hasMp4Sig || ct.includes('video/mp4'))) {
+          return true;
+        }
+      } catch (_) {}
+      if (checkTry < 3) await new Promise((r) => setTimeout(r, 2000));
     }
+    return false;
   };
 
   // 1. catbox.moe PRIMEIRO: suporta HTTP 206 Partial Content (Content-Range) exigido pelo rupload da Meta Reels API e arquivos até 200 MB
