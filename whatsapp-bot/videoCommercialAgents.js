@@ -811,7 +811,7 @@ async function produceCommercialReel(deal = {}, opts = {}) {
       aFilters.push(`[${bgmIdx}:a]volume=1.5,afade=t=in:st=0:d=0.35,afade=t=out:st=${Math.max(0.5, totalDuration - 0.8).toFixed(2)}:d=0.8,alimiter=limit=0.92[afinal]`);
     }
 
-    const tailArgs = ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2', '-t', String(totalDuration), '-movflags', '+faststart', outMp4];
+    const tailArgs = ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2', '-t', String(totalDuration), '-movflags', '+faststart', outMp4];
     let encoder = isLowRamLinux ? 'libx264' : 'h264_nvenc';
     let subtitlesBurned = true;
 
@@ -819,8 +819,8 @@ async function produceCommercialReel(deal = {}, opts = {}) {
       const fc = buildFilterWithSub(useAss);
       const baseArgs = ['-y', ...inputs, '-filter_complex', fc, '-map', '[vfinal]', '-map', '[afinal]'];
       const vCodecArgs = useNvenc
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr', '-cq', '22', '-b:v', '4M', '-maxrate', '7M', '-profile:v', 'high', '-g', String(fps * 2)]
-        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '23', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
+        ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr', '-cq', '27', '-b:v', '1100k', '-maxrate', '1600k', '-bufsize', '2400k', '-profile:v', 'main', '-g', String(fps * 2)]
+        : ['-c:v', 'libx264', '-preset', isLowRamLinux ? 'ultrafast' : 'fast', '-profile:v', 'main', '-level', '3.1', '-crf', '27', '-maxrate', '1400k', '-bufsize', '2200k', '-g', String(fps * 2), '-threads', isLowRamLinux ? '1' : '0'];
       await execFileAsync('ffmpeg', [...baseArgs, ...vCodecArgs, ...tailArgs], { timeout: opts.ffmpegTimeoutMs || 90000 });
     };
 
