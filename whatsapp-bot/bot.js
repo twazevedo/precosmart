@@ -4949,24 +4949,36 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
     const shift = Math.floor(Date.now() / 3600000) % getters.length;
     const rotated = [...getters.slice(shift), ...getters.slice(0, shift)];
 
-    // Coleta candidatos reais de TODAS as marcas parceiras (até 8 distintos) para garantir diversidade e zero repetição
+    // Coleta candidatos reais de TODAS as marcas parceiras em PARALELO com timeout de 8s por marca (nunca trava!)
+    const withTimeout = (promise, ms) =>
+      Promise.race([
+        Promise.resolve().then(() => promise),
+        new Promise((resolve) => setTimeout(() => resolve(null), ms))
+      ]);
+
+    const rawDeals = await Promise.all(
+      rotated.map((fn) => withTimeout(Promise.resolve().then(() => fn()).catch(() => null), 8000))
+    );
+
     const candidates = [];
     const seenTitles = new Set();
-    for (const fn of rotated) {
-      if (candidates.length >= 8) break;
-      try {
-        const d = await fn();
-        if (!d || !d.title || !d.imageUrl) continue;
-        const normTitle = String(d.title).toLowerCase().slice(0, 40);
-        if (seenTitles.has(normTitle)) continue;
+    const imgChecks = await Promise.all(
+      rawDeals.map(async (d) => {
+        if (!d || !d.title || !d.imageUrl) return null;
         const text = d.text || d.formattedText || '';
         const check = validateOfferBeforeDispatch({ ...d, text });
-        if (!check.valid) continue;
-        const imgOk = await isInstagramCompatibleImage(d.imageUrl);
-        if (!imgOk) continue;
-        seenTitles.add(normTitle);
-        candidates.push({ ...d, text });
-      } catch (_) {}
+        if (!check.valid) return null;
+        const imgOk = await withTimeout(isInstagramCompatibleImage(d.imageUrl).catch(() => false), 6000);
+        if (!imgOk) return null;
+        return { ...d, text };
+      })
+    );
+    for (const d of imgChecks) {
+      if (!d) continue;
+      const normTitle = String(d.title).toLowerCase().slice(0, 40);
+      if (seenTitles.has(normTitle)) continue;
+      seenTitles.add(normTitle);
+      candidates.push(d);
     }
 
     const result = await runInstagramViralPipeline({
