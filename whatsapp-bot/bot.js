@@ -5015,11 +5015,11 @@ async function sendInstagramAutoPost(source = 'CRON_INSTAGRAM') {
       logEntry('WARN', `Erro ao coletar pool Awin para Instagram: ${e.message}`);
     }
 
-    // 2. Complementa em paralelo com Shopee + Amazon + ML ao vivo (timeout curto de 10s, sem travar se demorar)
+    // 2. Complementa em paralelo com Shopee + Amazon + ML ao vivo (timeout curto de 6s, sem travar se demorar)
     const liveExtras = await Promise.all([
-      withTimeout(Promise.resolve().then(() => getSpecificShopeeDeal()).catch(() => null), 10000),
-      withTimeout(Promise.resolve().then(() => getSpecificAmazonDeal()).catch(() => null), 10000),
-      withTimeout(Promise.resolve().then(() => getSpecificMLDeal()).catch(() => null), 10000)
+      withTimeout(Promise.resolve().then(() => getSpecificShopeeDeal()).catch(() => null), 6000),
+      withTimeout(Promise.resolve().then(() => getSpecificAmazonDeal()).catch(() => null), 6000),
+      withTimeout(Promise.resolve().then(() => getSpecificMLDeal()).catch(() => null), 6000)
     ]);
     for (const d of liveExtras) {
       if (d && d.title && d.imageUrl) {

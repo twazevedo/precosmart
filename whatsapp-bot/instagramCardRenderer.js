@@ -532,12 +532,12 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
   }
   const httpClient = opts.httpClient || axios;
   const filename = opts.filename || `precosmart_ig_${Date.now()}.jpg`;
-  const timeoutMs = opts.timeoutMs || 9000;
+  const timeoutMs = opts.timeoutMs || 20000;
   const errors = [];
 
   const verifyHeadJpeg = async (url) => {
     const head = await httpClient.head(url, {
-      timeout: 8000,
+      timeout: 12000,
       validateStatus: () => true,
       headers: {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
@@ -577,34 +577,38 @@ async function uploadCardToPublicHttps(jpegBuffer, opts = {}) {
     }
   }
 
-  // 2. freeimage.host (CDN Cloudflare iili.io — HTTP 200 + Content-Length real + aceita IPs OVH/EU)
-  try {
-    const boundary = `----PSFI${Date.now()}${Math.floor(Math.random() * 9999)}`;
-    const fiKey = String(opts.freeimageKey || process.env.FREEIMAGE_API_KEY || '6d207e02198a847aa98d0a2a901485a5').trim();
-    const body = buildMultipartBody(
-      boundary,
-      { key: fiKey, action: 'upload', format: 'json' },
-      'source',
-      filename,
-      'image/jpeg',
-      jpegBuffer
-    );
-    const res = await httpClient.post('https://freeimage.host/api/1/upload', body, {
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-      },
-      timeout: timeoutMs,
-      maxBodyLength: 10 * 1024 * 1024,
-      validateStatus: () => true
-    });
-    const url = String(res.data?.image?.url || res.data?.image?.display_url || '').trim();
-    if (res.status === 200 && /^https:\/\/(?:iili\.io|freeimage\.host)\/.+\.(?:jpe?g|png)$/i.test(url) && (await verifyHeadJpeg(url))) {
-      return { ok: true, url, host: 'iili.io' };
+  // 2. freeimage.host (CDN Cloudflare iili.io — HTTP 200 + Content-Length real + aceita IPs OVH/EU; 1 retry se timeout de CPU)
+  for (let fiAttempt = 1; fiAttempt <= 2; fiAttempt++) {
+    try {
+      const boundary = `----PSFI${Date.now()}${Math.floor(Math.random() * 9999)}`;
+      const fiKey = String(opts.freeimageKey || process.env.FREEIMAGE_API_KEY || '6d207e02198a847aa98d0a2a901485a5').trim();
+      const body = buildMultipartBody(
+        boundary,
+        { key: fiKey, action: 'upload', format: 'json' },
+        'source',
+        filename,
+        'image/jpeg',
+        jpegBuffer
+      );
+      const res = await httpClient.post('https://freeimage.host/api/1/upload', body, {
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        },
+        timeout: timeoutMs,
+        maxBodyLength: 10 * 1024 * 1024,
+        validateStatus: () => true
+      });
+      const url = String(res.data?.image?.url || res.data?.image?.display_url || '').trim();
+      if (res.status === 200 && /^https:\/\/(?:iili\.io|freeimage\.host)\/.+\.(?:jpe?g|png)$/i.test(url) && (await verifyHeadJpeg(url))) {
+        return { ok: true, url, host: 'iili.io' };
+      }
+      errors.push(`freeimage_${res.status}`);
+      break;
+    } catch (err) {
+      errors.push(`freeimage_${err?.message || 'err'}`);
+      if (fiAttempt === 1) await new Promise((r) => setTimeout(r, 1500));
     }
-    errors.push(`freeimage_${res.status}`);
-  } catch (err) {
-    errors.push(`freeimage_${err?.message || 'err'}`);
   }
 
   // 3. Fallback: catbox.moe
