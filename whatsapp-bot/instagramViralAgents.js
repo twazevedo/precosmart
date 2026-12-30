@@ -599,7 +599,10 @@ async function runInstagramViralPipeline({
   // Agente 05: Criador de Reels Virais 7.5s (ativo automaticamente no horário nobre 20h30 BRT ou quando solicitado via REEL)
   const ff = detectFfmpegSupport();
   const isExplicitReel = preferReel === true || /REEL/i.test(String(source || ''));
-  const isEveningReelSlot = preferReel !== false && /^CRON_INSTAGRAM_20h30$/i.test(String(source || ''));
+  const isEveningReelSlot =
+    preferReel !== false &&
+    process.env.INSTAGRAM_AUTO_REEL_20H30 !== 'false' &&
+    /^CRON_INSTAGRAM_20h30$/i.test(String(source || ''));
   const shouldAttemptReel = (isExplicitReel || isEveningReelSlot) && (ff.available || typeof reelRenderer === 'function');
 
   let mediaType = 'photo';
