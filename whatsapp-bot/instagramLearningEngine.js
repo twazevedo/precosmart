@@ -63,9 +63,9 @@ function storePrepDe(store) {
 
 function buildBioAndDisclosureBlock(ctx) {
   return [
-    `👇 Quer pegar antes de acabar?`,
-    `🔗 LINK DO PRODUTO NA BIO: ${ctx.siteDisplay}`,
-    `📲 Entre GRÁTIS no Grupo VIP do WhatsApp (link na Bio) — lá as quedas chegam primeiro!`,
+    `👇 Quer o link agora antes de acabar?`,
+    `💬 Comente "QUERO" ou "LINK" que eu te mando o acesso direto no Direct na hora!`,
+    `🔗 LINK DO PRODUTO NA BIO: ${ctx.siteDisplay} (Vitrine + Grupo VIP Grátis no WhatsApp!)`,
     `🤝 Divulgação como afiliado oficial: você não paga nada a mais por isso e apoia o perfil! Preços sujeitos à alteração na loja.`
   ];
 }

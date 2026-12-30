@@ -166,14 +166,16 @@ function runFacebookGrowthAgents(deal = {}, opts = {}) {
   const rawAff = String(deal.affiliateUrl || deal.url || '').trim();
   const directOfferUrl = /^https:\/\/[^\s]+$/i.test(rawAff) && !/precosmart\.pages\.dev/i.test(rawAff) ? rawAff : '';
 
-  // FB1: Links clicáveis diretos (sem "Link na Bio")
+  // FB1: Links clicáveis diretos + gatilho Comment-to-DM oficial da Meta (sem "Link na Bio")
   const linkLines = directOfferUrl
     ? [
         `🛒 Garanta direto na loja oficial: ${directOfferUrl}`,
-        `🔎 Vitrine completa + Grupo VIP Grátis no WhatsApp: ${siteUrl}`
+        `🔎 Vitrine completa + Grupo VIP Grátis no WhatsApp: ${siteUrl}`,
+        `📩 Comente "QUERO" ou "LINK" para receber a vitrine e o Grupo VIP direto no Messenger!`
       ]
     : [
-        `🛒 Confira essa oferta e entre GRÁTIS no Grupo VIP do WhatsApp: ${siteUrl}`
+        `🛒 Confira essa oferta e entre GRÁTIS no Grupo VIP do WhatsApp: ${siteUrl}`,
+        `📩 Comente "QUERO" ou "LINK" para receber o acesso direto no Messenger na hora!`
       ];
   markFbAgent(state, 'FB1_link_conversion_architect', 'OK', directOfferUrl ? 'Link direto da oferta + Vitrine/VIP clicáveis' : 'Link clicável direto da Vitrine + Grupo VIP', nowIso);
 
