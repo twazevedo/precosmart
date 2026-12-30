@@ -39,6 +39,9 @@ const {
 const {
   produceCommercialReel
 } = require('./videoCommercialAgents');
+const {
+  runFacebookGrowthAgents
+} = require('./facebookGrowthAgents');
 
 const DEFAULT_AGENTS_STATE_PATH = path.join(__dirname, 'data', 'instagram_viral_agents_state.json');
 
@@ -692,6 +695,20 @@ async function runInstagramViralPipeline({
     }
   }
 
+  // Esquadrão dedicado do Facebook (5 Agentes — Regra Permanente de Agentes por Rede Social):
+  // gera copy nativa com link clicável direto, sem "Link na Bio", e 3–5 hashtags limpas
+  const fbRes = runFacebookGrowthAgents(
+    {
+      title: winner.deal.title,
+      store: winner.virality.store,
+      price: formatted.price || winner.virality.price,
+      oldPrice: formatted.oldPrice || winner.virality.oldPrice,
+      discountPercent: formatted.discountPercent || winner.virality.discountPercent,
+      affiliateUrl: winner.deal.url || winner.deal.affiliateUrl || siteUrl
+    },
+    { siteUrl, niche: winner.virality.matchedNiche, now, persist: !dryRun }
+  );
+
   const payload = {
     mediaType,
     videoUrl: finalVideoUrl,
@@ -699,6 +716,10 @@ async function runInstagramViralPipeline({
     originalProductImageUrl: winner.deal.imageUrl,
     imageMode,
     caption: finalCaption,
+    facebookCaption: fbRes.ok ? fbRes.caption : finalCaption,
+    facebookMethodId: fbRes.methodId || null,
+    facebookHashtags: fbRes.hashtags || [],
+    facebookAgentsActive: fbRes.agentsActive || 5,
     title: winner.deal.title,
     store: winner.virality.store,
     price: formatted.price || winner.virality.price,

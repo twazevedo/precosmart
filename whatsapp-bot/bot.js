@@ -172,6 +172,8 @@ const {
   buildViralAgentsStatusReport
 } = require('./instagramViralAgents');
 const { buildVideoAgentsStatusReport } = require('./videoCommercialAgents');
+const { buildFacebookAgentsStatusReport } = require('./facebookGrowthAgents');
+const { buildAllSocialAgentsReport } = require('./socialAgentsRegistry');
 
 // ── Coordenação entre processos (Bot WhatsApp ↔ 30 Agentes do Site) ──────────
 const SHARED_PECHINCHOU_LOCK = path.resolve(__dirname, '..', 'backend', 'data', '.pechinchou_sync_lock.json');
@@ -3297,9 +3299,12 @@ async function handleOwnerShopeeCommand(sock, msg, remoteJid, text) {
         `• \`/enquete\` — Dispara enquete interativa no Grupo VIP\n` +
         `• \`/convite\` — Dispara convite viral de indicação no Grupo VIP\n` +
         `• \`/insta\` — Gera Pack Instagram hoje (Stories + Carrossel + Reels + Legenda)\n` +
-        `• \`/instagentes\` — Status dos 10 Agentes de Crescimento Viral no Instagram\n` +
+        `• \`/instagentes\` — Status dos 12 Agentes de Crescimento Viral no Instagram\n` +
+        `• \`/videoagentes\` — Status dos 5 Agentes Especializados em Vídeo Comercial\n` +
+        `• \`/fbagentes\` — Status dos 5 Agentes Especializados em Facebook (Preços Smart)\n` +
+        `• \`/redesagentes\` — Central de todos os agentes por rede social (27 agentes)\n` +
         `• \`/instamemoria\` — Memória de aprendizado e quarentena do Instagram\n` +
-        `• \`/postarinsta\` — Dispara agora 1 ciclo dos 10 agentes no @precos.smart`
+        `• \`/postarinsta\` — Dispara agora 1 ciclo dos agentes (Instagram + Facebook)`
       );
       return;
     }
@@ -4090,6 +4095,22 @@ async function handleIncomingMessage(sock, msg) {
         await sock.sendMessage(remoteJid, { text: buildVideoAgentsStatusReport() }, { quoted: msg });
       } catch (err) {
         try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao consultar agentes de vídeo: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^\/(?:fb|facebook)[-_]?agentes(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: buildFacebookAgentsStatusReport() }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao consultar agentes Facebook: ${err.message}` }, { quoted: msg }); } catch (_) {}
+      }
+      return;
+    }
+    if (/^\/(?:redes|social)[-_]?agentes(?:\s|$)/i.test(text)) {
+      try {
+        await sock.sendMessage(remoteJid, { text: buildAllSocialAgentsReport() }, { quoted: msg });
+      } catch (err) {
+        try { await sock.sendMessage(remoteJid, { text: `❌ Erro ao consultar central de agentes: ${err.message}` }, { quoted: msg }); } catch (_) {}
       }
       return;
     }
